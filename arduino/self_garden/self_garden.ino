@@ -6,14 +6,18 @@
     적외선 센서   OUT=D5
     다이얼 가변저항 가운데 핀=A0
 
-  USB 시리얼 9600으로 한 줄씩 보냅니다.
-    M,4       탄생월이 바뀔 때 (1~12)
-    P,1       모래가 흐르기 시작
-    P,0       모래 흐름이 멈춤 (화면은 이때부터 1.2초 동안 서서히 잦아듦)
-    W,35.2    1.2초 안정화 뒤, 방금 부은 순수 모래 무게(g)
+  USB 시리얼 9600으로 0.1초마다 지금 상태를 한 줄(JSON)씩 보냅니다. (Hk님 규격)
+    {"is_pouring": 0, "color_id": 3, "birth_month": 5}
 
-  웹 화면에 바로 연결해도 되고(센서 연결 버튼),
-  터치디자이너를 거칠 때는 이 줄을 그대로 웹소켓으로 넘겨 주면 됩니다.
+    birth_month  1~12  다이얼이 가리키는 탄생월
+    is_pouring   0/1   적외선 센서에 모래가 지나가는 중이면 1
+    color_id     0~5   방금 부은 모래의 색 번호 (1 크림 · 2 노랑 · 3 분홍 · 4 산호 · 5 보라)
+                       붓는 동안과 무게를 재기 전에는 0, 1.2초 안정화 뒤 잰 값으로 바뀜.
+                       너무 적게 부었으면 계속 0 → 웹은 꽃을 피우지 않음.
+                       다음 사람이 붓기 시작하면 다시 0으로 돌아감.
+
+  웹은 color_id가 0인 동안 최대 4초까지 기다렸다가 1~5가 오면 그 색으로 꽃을 피웁니다.
+  붓는 도중 신호가 2초 넘게 끊기면 웹은 그 붓기를 취소합니다.
 
   필요한 라이브러리: "HX711 Arduino Library" (Bogdan Necula)
 */
@@ -30,17 +34,21 @@ const bool IR_ACTIVE_LOW = true;      // 모래가 지나갈 때 LOW가 나오�
 
 // 2. 조정값 (현장 테스트 후 수정)
 const float CALIBRATION_FACTOR = -105.0;
-const float MIN_VALID_WEIGHT = 30.0;          // 30g 미만은 진동·잡음으로 보고 무시 (웹에서도 한 번 더 거름)
+const float MIN_VALID_WEIGHT = 30.0;          // 이보다 적으면 color_id 0 (꽃 안 핌)
+const float COLOR_EDGES[4] = {60, 120, 200, 300};   // g 경계: 30~60 크림, 60~120 노랑, 120~200 분홍, 200~300 산호, 300 이상 보라
 const unsigned long START_CONFIRM_MS = 50;    // 이만큼 이어서 감지되면 흐름 시작
 const unsigned long END_QUIET_MS = 500;       // 이만큼 감지가 없으면 흐름 멈춤
-const unsigned long POUR_END_DELAY = 1200;    // 멈춘 뒤 모래가 가라앉을 때까지
+const unsigned long SETTLE_MS = 1200;         // 멈춘 뒤 모래가 가라앉을 때까지 기다렸다가 무게를 잼
+const unsigned long SEND_MS = 100;            // 상태 전송 간격
 const int DIAL_HYSTERESIS = 18;               // 경계에서 떨림 방지 (0~1023 중)
 
 // 3. 상태
 float baseWeight = 0.0;        // 직전 관람객까지 쌓인 기준 무게
 bool isPouring = false;
-unsigned long firstSeen = 0, lastSandTime = 0;
-int currentMonth = 0;
+bool waitingWeight = false;    // 멈춘 뒤 무게를 잴 차례인지
+unsigned long firstSeen = 0, lastSandTime = 0, stopTime = 0, lastSend = 0;
+int currentMonth = 1;
+int colorId = 0;
 
 bool sandDetected() {
   int v = digitalRead(IR_PIN);
@@ -53,11 +61,26 @@ int readBirthMonth() {
   for (int i = 0; i < 8; i++) sum += analogRead(DIAL_PIN);
   int raw = sum / 8;
   const float seg = 1024.0 / 12.0;
-  if (currentMonth >= 1) {
-    float center = (currentMonth - 0.5) * seg;
-    if (abs(raw - center) <= seg / 2 + DIAL_HYSTERESIS) return currentMonth;   // 아직 같은 칸
-  }
+  float center = (currentMonth - 0.5) * seg;
+  if (abs(raw - center) <= seg / 2 + DIAL_HYSTERESIS) return currentMonth;   // 아직 같은 칸
   return constrain((int)(raw / seg) + 1, 1, 12);
+}
+
+int colorOfGrams(float g) {
+  if (g < MIN_VALID_WEIGHT) return 0;
+  int c = 1;
+  for (int i = 0; i < 4; i++) if (g >= COLOR_EDGES[i]) c++;
+  return c;
+}
+
+void sendState() {
+  Serial.print("{\"is_pouring\": ");
+  Serial.print(isPouring ? 1 : 0);
+  Serial.print(", \"color_id\": ");
+  Serial.print(colorId);
+  Serial.print(", \"birth_month\": ");
+  Serial.print(currentMonth);
+  Serial.println("}");
 }
 
 void setup() {
@@ -68,36 +91,42 @@ void setup() {
   scale.tare();
   baseWeight = scale.get_units(10);
   currentMonth = readBirthMonth();
-  Serial.print("M,"); Serial.println(currentMonth);
 }
 
 void loop() {
   unsigned long now = millis();
 
-  // 다이얼: 붓는 중이 아닐 때만 읽음
-  if (!isPouring) {
-    int m = readBirthMonth();
-    if (m != currentMonth) { currentMonth = m; Serial.print("M,"); Serial.println(m); }
-  }
+  // 다이얼: 붓는 중·무게 재기 전에는 읽지 않음
+  if (!isPouring && !waitingWeight) currentMonth = readBirthMonth();
 
+  // 모래 흐름
   bool seen = sandDetected();
   if (!isPouring) {
     if (seen) {
       if (firstSeen == 0) firstSeen = now;
-      if (now - firstSeen >= START_CONFIRM_MS) { isPouring = true; lastSandTime = now; Serial.println("P,1"); }
+      if (now - firstSeen >= START_CONFIRM_MS) {
+        isPouring = true; lastSandTime = now;
+        waitingWeight = false; colorId = 0;        // 새 관람객: 이전 색은 지움
+      }
     } else firstSeen = 0;
   } else {
     if (seen) lastSandTime = now;
     if (now - lastSandTime >= END_QUIET_MS) {
-      Serial.println("P,0");                       // 화면은 바로 잦아들기 시작
-      delay(POUR_END_DELAY);                       // 모래가 가라앉을 때까지 대기
-      float total = scale.get_units(10);
-      float added = total - baseWeight;
-      if (added < 0) added = 0;
-      Serial.print("W,"); Serial.println(added, 1);
-      baseWeight = total;                          // 다음 사람을 위한 새 기준 영점
       isPouring = false; firstSeen = 0;
+      waitingWeight = true; stopTime = now;        // 웹은 이때부터 1.2초 안정화
     }
   }
-  delay(5);
+
+  // 멈춘 뒤 1.2초가 지나면 무게를 재고 색을 정함 (전송은 멈추지 않음)
+  if (waitingWeight && now - stopTime >= SETTLE_MS && scale.is_ready()) {
+    float total = scale.get_units(5);
+    float added = total - baseWeight;
+    if (added < 0) added = 0;
+    colorId = colorOfGrams(added);
+    baseWeight = total;                            // 다음 사람을 위한 새 기준 영점
+    waitingWeight = false;
+  }
+
+  // 0.1초마다 상태 전송
+  if (now - lastSend >= SEND_MS) { lastSend = now; sendState(); }
 }

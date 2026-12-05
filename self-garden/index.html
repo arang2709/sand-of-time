@@ -85,7 +85,8 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
   //  화면
   // =====================================================================
   const canvas = document.getElementById("c");
-  const ctx = canvas.getContext("2d");
+  const mainCtx = canvas.getContext("2d");
+  let ctx = mainCtx;                 // 꽃 머리 스프라이트를 만들 때 잠깐 바꿔 씀
   const hudEl = document.getElementById("hud");
   let W = 0, H = 0, DPR = 1, u = 1, stageX = 0, stageGY = 0;
   function resize() {
@@ -327,6 +328,40 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
     ctx.globalAlpha = 1;
   }
 
+  // 은방울꽃 머리: (0,0)=줄기 끝. 옆으로 휘어 내려오는 꽃대에 아래로 매달린 작은 종들
+  function drawLilyHead(S, rgbArr, bloom, alpha) {
+    const rgb = rgbArr.join(","), B = bell(rgb), g = glow(rgb);
+    const ax = S * 2.4, ay = S * 0.95, qx = S * 1.35, qy = -S * 0.85;
+    ctx.strokeStyle = `rgba(156,203,132,${0.7 * alpha})`; ctx.lineWidth = Math.max(1, S * 0.036);
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.quadraticCurveTo(qx, qy, ax, ay); ctx.stroke();
+    for (let k = 0; k < 6; k++) {
+      const p = 0.2 + k * 0.14, bb = ease((bloom - k * 0.1) / 0.5);
+      if (bb <= 0) continue;
+      const x = 2 * (1 - p) * p * qx + p * p * ax, y = 2 * (1 - p) * p * qy + p * p * ay;
+      const r = S * (0.72 - k * 0.075) * bb, drop = S * 0.2;
+      ctx.globalAlpha = 1; ctx.lineWidth = Math.max(1, S * 0.022);
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.quadraticCurveTo(x + drop * 0.3, y + drop * 0.3, x, y + drop); ctx.stroke();
+      ctx.globalAlpha = alpha * 0.3 * bb; ctx.drawImage(g, x - r, y + drop - r * 0.3, r * 2, r * 2);
+      ctx.globalAlpha = alpha * 0.9; ctx.drawImage(B, x - r / 2, y + drop, r, r);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // 다 핀 꽃 머리는 한 번 그려 두고 크기만 바꿔 찍음 (정원에 꽃이 많아도 느려지지 않게)
+  const HEAD_S0 = 72, headCache = new Map();
+  function headSprite(kind, c, rgbArr) {
+    const key = kind + c;
+    if (headCache.has(key)) return headCache.get(key);
+    const lily = kind === "lily", S0 = HEAD_S0;
+    const box = lily ? { w: S0 * 3.4, h: S0 * 3.0, ox: S0 * 0.5, oy: S0 * 1.1 } : { w: S0 * 3.6, h: S0 * 3.6, ox: S0 * 1.8, oy: S0 * 1.8 };
+    const cv = document.createElement("canvas"); cv.width = Math.ceil(box.w); cv.height = Math.ceil(box.h);
+    const g = cv.getContext("2d"); g.globalCompositeOperation = "lighter"; g.translate(box.ox, box.oy);
+    ctx = g;
+    try { if (lily) drawLilyHead(S0, rgbArr, 1, 1); else drawHead(kind, S0, rgbArr, 1, 1, 0); }
+    finally { ctx = mainCtx; }
+    const spr = { cv, ...box }; headCache.set(key, spr); return spr;
+  }
+
   // 줄기와 잎, 그리고 꽃 머리: 탄생월마다 실제 꽃 모양을 따른 빛나는 꽃
   function drawFlower(f, bx, by, scale, alpha, t, grow, bloom) {
     const stemH = 230 * u * scale * f.sz * grow;
@@ -338,12 +373,7 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
     ctx.strokeStyle = `rgba(156,203,132,${0.7 * alpha})`;
     ctx.lineWidth = Math.max(1, 2.4 * u * scale);
     ctx.beginPath(); ctx.moveTo(bx, by);
-    // 은방울꽃: 줄기 끝이 옆으로 휘어 내려오는 아치
-    const ax = hx + S * 2.4, ay = hy + S * 0.95;
-    if (lily) {
-      ctx.quadraticCurveTo(bx + f.bend * stemH, by - stemH * 0.6, hx, hy);
-      ctx.quadraticCurveTo(hx + S * 1.35, hy - S * 0.85, ax, ay);
-    } else ctx.quadraticCurveTo(bx + f.bend * stemH, by - stemH * 0.5, hx, hy);
+    ctx.quadraticCurveTo(bx + f.bend * stemH, by - stemH * (lily ? 0.6 : 0.5), hx, hy);
     ctx.stroke();
     if (grow > 0.4) {
       const lg = ease((grow - 0.4) / 0.6);
@@ -356,28 +386,15 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
       });
     }
     if (grow < 0.85) return;
-    const rgbArr = COLORS[f.c - 1].rgb, rgb = rgbArr.join(",");
-    if (lily) {
-      // 아치형 꽃대에 아래로 매달린 작은 종들 (끝으로 갈수록 작아짐)
-      const B = bell(rgb), g = glow(rgb);
-      const qx = hx + S * 1.35, qy = hy - S * 0.85;
-      for (let k = 0; k < 6; k++) {
-        const p = 0.2 + k * 0.14, bb = ease((bloom - k * 0.1) / 0.5);
-        if (bb <= 0) continue;
-        const x = (1 - p) * (1 - p) * hx + 2 * (1 - p) * p * qx + p * p * ax;
-        const y = (1 - p) * (1 - p) * hy + 2 * (1 - p) * p * qy + p * p * ay;
-        const r = S * (0.72 - k * 0.075) * bb, drop = S * 0.2;
-        ctx.globalAlpha = alpha * 0.6;
-        ctx.strokeStyle = `rgba(156,203,132,${0.7 * alpha})`; ctx.lineWidth = Math.max(1, 1.4 * u * scale);
-        ctx.beginPath(); ctx.moveTo(x, y); ctx.quadraticCurveTo(x + drop * 0.3, y + drop * 0.3, x, y + drop); ctx.stroke();
-        ctx.globalAlpha = alpha * 0.3 * bb; ctx.drawImage(g, x - r, y + drop - r * 0.3, r * 2, r * 2);
-        ctx.globalAlpha = alpha * 0.9; ctx.drawImage(B, x - r / 2, y + drop, r, r);
-      }
-      ctx.globalAlpha = 1;
-      return;
+    const rgbArr = COLORS[f.c - 1].rgb;
+    if (bloom >= 1 && S <= HEAD_S0 * 1.25) {                 // 다 핀 정원 꽃: 미리 그려 둔 머리
+      const sp = headSprite(f.kind, f.c, rgbArr), k = S / HEAD_S0;
+      ctx.globalAlpha = alpha; ctx.drawImage(sp.cv, hx - sp.ox * k, hy - sp.oy * k, sp.w * k, sp.h * k);
+      ctx.globalAlpha = 1; return;
     }
     ctx.save(); ctx.translate(hx, hy);
-    drawHead(f.kind, S, rgbArr, Math.max(0.06, bloom), alpha, t);
+    if (lily) drawLilyHead(S, rgbArr, bloom, alpha);
+    else drawHead(f.kind, S, rgbArr, Math.max(0.06, bloom), alpha, t);
     ctx.restore();
   }
 
@@ -462,7 +479,9 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
   // =====================================================================
   let month = 1, dialShown = 0, lastDialChange = -99;
   let dialAngle = -Math.PI / 2;
-  const S = { pouring: false, endedAt: null, grams: null, color: null, started: 0 };
+  const S = { pouring: false, endedAt: null, grams: null, color: null, started: 0, month: 1, fromJSON: false, zeroSeen: false };
+  const COLOR_WAIT_S = 4;         // 아두이노 색 번호가 늦게 올 때 기다리는 최대 시간 (멈춘 순간부터)
+  const SIGNAL_LOST_S = 2;        // 붓는 중 신호가 이만큼 끊기면 이번 붓기를 취소
 
   function setMonth(m, fromUser = true) {
     m = ((Math.round(m) - 1) % 12 + 12) % 12 + 1;
@@ -476,7 +495,7 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
     if (camShot) { camShot.flower.heroT = undefined; camShot = null; }
     build = null;
     mound.h = 0; mound.grains = [];                                              // 붓기 화면은 빈 바닥에서 시작
-    Object.assign(S, { pouring: true, endedAt: null, grams: null, color: null, started: performance.now() / 1000 });
+    Object.assign(S, { pouring: true, endedAt: null, grams: null, color: null, started: performance.now() / 1000, month, fromJSON: false, zeroSeen: false });
     lastDialChange = -99;
   }
   function pourEnd(grams) {
@@ -484,12 +503,18 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
     S.pouring = false; S.endedAt = S.endedAt ?? performance.now() / 1000;
     if (grams != null && !isNaN(grams)) setGrams(grams);
   }
+  function cancelPour(msg) {
+    if (!S.pouring && S.endedAt === null) return;
+    S.pouring = false; S.endedAt = null; prevPouring = 0;
+    if (msg) note(msg);
+  }
   function setGrams(g) { S.grams = g; if (g >= MIN_G) S.color = colorOfGrams(g); else S.color = 0; }
   function setColor(c) { S.color = Math.min(5, Math.max(1, Math.round(c))); }
 
   function bloomNow(now) {
-    const f = newFlower(month, S.color);
-    stage = { f, born: now, phase: "growing", label: `${month}월의 ${MONTHS[month - 1].flower}`, sub: `${COLORS[S.color - 1].name} 자아` };
+    const m = S.month || month;                     // 붓기 시작할 때의 탄생월
+    const f = newFlower(m, S.color);
+    stage = { f, born: now, phase: "growing", label: `${m}월의 ${MONTHS[m - 1].flower}`, sub: `${COLORS[S.color - 1].name} 자아` };
     chime();
   }
   function handoff(now) {
@@ -546,8 +571,14 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
     if (S.endedAt !== null && now - S.endedAt >= SETTLE_S) {
       if (S.color === 0) { note("모래가 너무 적어서 꽃을 피우지 않았어요"); S.endedAt = null; }
       else if (S.color) { bloomNow(now); S.endedAt = null; }
+      else if (S.zeroSeen) {                          // 아두이노가 아직 0을 보내는 중: 색 번호를 조금 더 기다림
+        if (now - S.endedAt > COLOR_WAIT_S) { note("모래가 너무 적어서 꽃을 피우지 않았어요"); S.endedAt = null; }
+      }
       else if (now - S.endedAt > 5) { note("무게를 받지 못해 기본 색으로 피웠어요"); S.color = 3; }
     }
+
+    // 아두이노 신호가 붓는 도중 끊기면(선 빠짐·멈춤) 모래가 끝없이 쏟아지지 않게 취소
+    if (S.pouring && S.fromJSON && now - lastStateAt > SIGNAL_LOST_S) cancelPour("센서 신호가 끊겨 이번 붓기는 취소했어요");
 
     // 지금의 꽃: 자라고 → 잠시 머물고 → 정원으로
     if (stage) {
@@ -755,10 +786,11 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
     const p = Number(o.is_pouring) ? 1 : 0;
     const c = Math.round(Number(o.color_id));
     const m = Math.round(Number(o.birth_month));
-    if (!S.pouring && S.endedAt === null && m >= 1 && m <= 12 && m !== month) setMonth(m);
-    if (p === 1 && prevPouring === 0) pourStart();
+    if (!S.pouring && S.endedAt === null && m >= 1 && m <= 12 && m !== month) setMonth(m);   // 붓는 중·안정화 중엔 다이얼 무시
+    if (p === 1 && prevPouring === 0) { pourStart(); S.fromJSON = true; }
     if (p === 0 && prevPouring === 1) pourEnd(null);
-    if (S.endedAt !== null && !isNaN(c)) S.color = c >= 1 && c <= 5 ? c : 0;
+    // 멈춘 뒤의 색 번호: 1~5면 그 색, 0이면 '아직 재는 중'으로 보고 최대 COLOR_WAIT_S까지 기다림
+    if (S.endedAt !== null && !isNaN(c)) { if (c >= 1 && c <= 5) S.color = c; else { S.color = null; S.zeroSeen = true; } }
     prevPouring = p;
   }
 
@@ -774,7 +806,10 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
     else if (cmd === "W" || cmd === "WEIGHT") { if (S.endedAt !== null || !S.pouring) setGrams(val); }
     else if (cmd === "C" || cmd === "COLOR_ID") { if (val >= 1) setColor(val); }
   }
-  window.selfGarden = { handleLine, handleState, setMonth, pourStart, pourEnd, setGrams, setColor };
+  window.selfGarden = { handleLine, handleState, setMonth, pourStart, pourEnd, setGrams, setColor,
+    // 점검용: 지금 상태 읽기
+    state: () => ({ month, pouring: S.pouring, settling: S.endedAt !== null, color: S.color, flowers: field.length,
+      stage: stage ? { label: stage.label, sub: stage.sub, phase: stage.phase, m: stage.f.m, c: stage.f.c } : null, status, note: noteText }) };
 
   async function readStream(readable) {
     const reader = readable.pipeThrough(new TextDecoderStream()).getReader();
@@ -789,15 +824,22 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
   async function openPort(port) {
     await port.open({ baudRate: 9600 });
     status = "아두이노 연결됨"; document.getElementById("serial").textContent = "아두이노 연결됨";
-    try { await readStream(port.readable); } catch (e) { console.error(e); }
+    try { await readStream(port.readable); } catch (e) { console.warn("시리얼 읽기 종료:", e.message); }
+    try { await port.close(); } catch (e) {}
     status = "센서 연결이 끊겼어요"; document.getElementById("serial").textContent = "아두이노 연결";
+    if (S.fromJSON || prevPouring) cancelPour("센서 연결이 끊겨 이번 붓기는 취소했어요");
+    prevPouring = 0;
   }
   document.getElementById("serial").onclick = async () => {
     if (!("serial" in navigator)) { note("센서 연결은 크롬이나 엣지에서만 돼요"); return; }
     try { await openPort(await navigator.serial.requestPort()); }
     catch (e) { if (e.name !== "NotFoundError") note("포트를 열지 못했어요. 시리얼 모니터를 닫고 다시 눌러 주세요"); }
   };
-  if ("serial" in navigator) navigator.serial.getPorts().then(ps => { if (ps[0]) openPort(ps[0]).catch(() => {}); });
+  if ("serial" in navigator) {
+    navigator.serial.getPorts().then(ps => { if (ps[0]) openPort(ps[0]).catch(() => {}); });
+    // 한 번 허락한 아두이노를 다시 꽂으면 자동으로 다시 연결
+    navigator.serial.addEventListener("connect", e => { if (!/연결됨/.test(status)) openPort(e.target).catch(() => {}); });
+  }
 
   // 터치디자이너: ?ws=ws://localhost:9980
   const WS_URL = Q.get("ws");
