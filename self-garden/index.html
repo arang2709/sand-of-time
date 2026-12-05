@@ -1,0 +1,894 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B0907">
+<title>자아의 정원</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=Cormorant+Garamond:wght@500;600&display=swap" rel="stylesheet">
+<style>
+:root{ --gold:#F2C77E; --ink:#EFE6D8; --dim:#8E8475; color-scheme:dark }
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#0B0907;color:var(--ink);overflow:hidden;
+  font-family:"Gowun Batang","Noto Serif KR",serif;-webkit-tap-highlight-color:transparent}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#hud{position:fixed;left:calc(18px + env(safe-area-inset-left,0px));top:calc(14px + env(safe-area-inset-top,0px));
+  font-size:13px;color:var(--dim);pointer-events:none;transition:opacity .6s}
+#tools{position:fixed;right:calc(14px + env(safe-area-inset-right,0px));top:calc(12px + env(safe-area-inset-top,0px));
+  display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;transition:opacity .6s}
+#tools button{background:rgba(11,9,7,.6);border:1px solid rgba(239,230,216,.28);color:var(--ink);
+  border-radius:999px;padding:7px 14px;font-size:13px;cursor:pointer;font-family:inherit}
+#tools button:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+#help{position:fixed;left:0;right:0;bottom:calc(12px + env(safe-area-inset-bottom,0px));text-align:center;
+  font-size:12px;color:var(--dim);pointer-events:none;transition:opacity .6s}
+body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="자아의 정원 전시 화면"></canvas>
+<div id="hud"></div>
+<div id="tools">
+  <button id="sound">소리 켜기</button>
+  <button id="serial">아두이노 연결</button>
+  <button id="demo">데모</button>
+  <button id="full">전체 화면</button>
+</div>
+<div id="help">← → 탄생월 · 1~5 그 색으로 붓기 · 0 너무 적은 모래 · 스페이스 누르는 동안 붓기 · 드래그 둘러보기 · D 데모 · F 전체 화면</div>
+
+<script>
+(() => {
+  // =====================================================================
+  //  설정 (주소 뒤에 붙여 바꿀 수 있음)
+  //   ?tiers=60,120,200,300   무게 5구간 경계(g)
+  //   ?min=30                 이보다 가벼우면 잘못된 입력으로 무시
+  //   ?stage=0.5              모래가 쏟아지는 가로 위치 (0~1)
+  //   ?ws=ws://localhost:9980 터치디자이너 웹소켓으로 신호 받기
+  //   ?seed=20                발표용: 꽃 20송이로 시작 / ?reset=1 정원 비우기
+  // =====================================================================
+  const Q = new URLSearchParams(location.search);
+  const TIERS_G = (Q.get("tiers") || "60,120,200,300").split(",").map(Number);
+  const MIN_G = Number(Q.get("min") || 30);
+  const STAGE_X = Math.min(0.9, Math.max(0.1, Number(Q.get("stage") || 0.5)));
+  const SETTLE_S = 1.2;           // 모래가 멈춘 뒤 안정화 시간
+  const DIAL_HIDE_S = 3;          // 다이얼에서 손을 뗀 뒤 사라지기까지
+  const STORE_KEY = "jaa-garden-v1";
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // 탄생월 12종 (팀에서 확정한 목록으로 이름만 바꾸면 됩니다)
+  const MONTHS = [
+    { en: "JAN", flower: "카네이션", kind: "carnation", pt: "ruffle", k: 9, wf: 0.5 },
+    { en: "FEB", flower: "제비꽃", kind: "violet", pt: "round", k: 5, wf: 0.62 },
+    { en: "MAR", flower: "수선화", kind: "daffodil", pt: "point", k: 6, wf: 0.45 },
+    { en: "APR", flower: "데이지", kind: "daisy", pt: "thin", k: 12, wf: 0.18 },
+    { en: "MAY", flower: "은방울꽃", kind: "lily", pt: "round", k: 3, wf: 0.75 },
+    { en: "JUN", flower: "장미", kind: "rose", pt: "round", k: 7, wf: 0.68 },
+    { en: "JUL", flower: "연꽃", kind: "lotus", pt: "tear", k: 7, wf: 0.42 },
+    { en: "AUG", flower: "해바라기", kind: "sunflower", pt: "point", k: 14, wf: 0.28 },
+    { en: "SEP", flower: "과꽃", kind: "aster", pt: "thin", k: 16, wf: 0.14 },
+    { en: "OCT", flower: "코스모스", kind: "cosmos", pt: "notch", k: 8, wf: 0.4 },
+    { en: "NOV", flower: "국화", kind: "mum", pt: "tear", k: 13, wf: 0.24 },
+    { en: "DEC", flower: "포인세티아", kind: "poinsettia", pt: "point", k: 6, wf: 0.5 }
+  ];
+  // 무게 5구간 → 빛의 색 (가벼울수록 옅고, 무거울수록 짙게)
+  const COLORS = [
+    { name: "크림", rgb: [255, 244, 220] },
+    { name: "노랑", rgb: [255, 222, 120] },
+    { name: "분홍", rgb: [255, 170, 205] },
+    { name: "산호", rgb: [255, 150, 125] },
+    { name: "보라", rgb: [196, 164, 255] }
+  ];
+  const colorOfGrams = g => 1 + TIERS_G.filter(t => g >= t).length;   // 1~5
+
+  // =====================================================================
+  //  화면
+  // =====================================================================
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+  const hudEl = document.getElementById("hud");
+  let W = 0, H = 0, DPR = 1, u = 1, stageX = 0, stageGY = 0;
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = innerWidth; H = innerHeight;
+    canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+    u = Math.min(H, W * 1.6) / 900;
+    stageX = W * STAGE_X; stageGY = H * 0.88;
+    buildSoil();
+  }
+  addEventListener("resize", resize);
+
+  // ---------- 3D 정원: 꽃은 바닥(y=0) 위의 (x, z) 좌표에 서 있고, 카메라가 천천히 둘러봄 ----------
+  const FLOWER_H = 0.7;            // 들판 꽃의 키 (월드 단위)
+  const SPACING = 0.3;              // 꽃 사이 최소 간격
+  let fieldR = 1.4;                 // 정원 반지름 (꽃이 늘면 넓어짐)
+  let camD = 4, dragYaw = 0, dragPitch = 0;
+  const cam = { p: [0, 0, 0], f: [0, 0, 1], r: [1, 0, 0], up: [0, 1, 0], focal: 1 };
+  let camShot = null;   // 꽃 자리에서 시작해 정원 전체로 물러나는 전환 샷
+  function setCam(target, D, yaw, pitch) {
+    const cp = Math.cos(pitch);
+    cam.p = [target[0] + Math.sin(yaw) * cp * D, target[1] + Math.sin(pitch) * D, target[2] + Math.cos(yaw) * cp * D];
+    let f = [target[0] - cam.p[0], target[1] - cam.p[1], target[2] - cam.p[2]];
+    const fl = Math.hypot(...f); f = f.map(v => v / fl);
+    let r = [-f[2], 0, f[0]]; const rl = Math.hypot(...r); r = r.map(v => v / rl);
+    cam.f = f; cam.r = r;
+    cam.up = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+  }
+  function updateCamera(now) {
+    cam.focal = H * 1.15;
+    let target = [0, 0.22, 0];
+    const yaw = (reduceMotion ? 0 : Math.sin(now * 0.035) * 0.32) + dragYaw;   // 천천히 좌우로 둘러봄
+    const pitch = Math.min(0.75, Math.max(0.12, 0.3 + dragPitch));
+    const wantD = 2.4 + fieldR * 1.35;                                      // 정원이 넓어질수록 물러남
+    camD += (wantD - camD) * 0.02;
+    let D = camD;
+    cam.ox = 0; cam.oy = 0;
+    if (camShot) {
+      const p = easeIO((now - camShot.t0) / camShot.dur);
+      const F = [camShot.slot.x, 0, camShot.slot.z];
+      const dF = FLOWER_H * camShot.sz * cam.focal / (230 * u * camShot.sz);   // 언덕 위 꽃과 같은 크기로 보이는 거리
+      target = [F[0] + (target[0] - F[0]) * p, F[1] + (target[1] - F[1]) * p, F[2] + (target[2] - F[2]) * p];
+      D = dF + (camD - dF) * p;
+      setCam(target, D, yaw, pitch);
+      if (!camShot.off0) {   // 첫 프레임: 정원 속 꽃 자리가 언덕 위 꽃 자리와 겹치도록 화면을 맞춤
+        const q = project(F[0], 0, F[2]);
+        camShot.off0 = q ? [camShot.sx - q[0], camShot.sy - q[1]] : [0, 0];
+      }
+      cam.ox = camShot.off0[0] * (1 - p); cam.oy = camShot.off0[1] * (1 - p);
+      if (p >= 1) { camShot.flower.heroT = undefined; camShot = null; }
+      return;
+    }
+    setCam(target, D, yaw, pitch);
+  }
+  // 월드 좌표 → [화면 x, 화면 y, 1단위당 픽셀, 깊이]
+  function project(x, y, z) {
+    const dx = x - cam.p[0], dy = y - cam.p[1], dz = z - cam.p[2];
+    const d = dx * cam.f[0] + dy * cam.f[1] + dz * cam.f[2];
+    if (d < 0.2) return null;
+    const px = cam.focal / d;
+    return [W / 2 + (cam.ox || 0) + (dx * cam.r[0] + dy * cam.r[1] + dz * cam.r[2]) * px,
+            H * 0.56 + (cam.oy || 0) - (dx * cam.up[0] + dy * cam.up[1] + dz * cam.up[2]) * px, px, d];
+  }
+  const flowerScale = px => FLOWER_H * px / (230 * u);        // drawFlower에 넘길 크기
+  const fogAlpha = d => Math.min(1, Math.max(0.22, 1.25 - (d - camD * 0.55) / (camD * 1.1)));
+
+  // ---------- 스프라이트 ----------
+  const spriteCache = new Map();
+  function petalPath(g, type) {
+    g.beginPath(); g.moveTo(32, 126);
+    switch (type) {
+      case "round": g.bezierCurveTo(-6, 92, 0, 8, 32, 8); g.bezierCurveTo(64, 8, 70, 92, 32, 126); break;
+      case "thin": g.bezierCurveTo(18, 90, 22, 10, 32, 4); g.bezierCurveTo(42, 10, 46, 90, 32, 126); break;
+      case "notch": g.bezierCurveTo(-2, 90, 2, 12, 16, 8); g.quadraticCurveTo(27, 6, 32, 20); g.quadraticCurveTo(37, 6, 48, 8); g.bezierCurveTo(62, 12, 66, 90, 32, 126); break;
+      case "point": g.bezierCurveTo(4, 96, 12, 40, 32, 0); g.bezierCurveTo(52, 40, 60, 96, 32, 126); break;
+      case "ruffle":
+        g.bezierCurveTo(4, 100, 2, 50, 6, 30);
+        for (let i = 0; i < 6; i++) { const x0 = 6 + i * 9.3; g.quadraticCurveTo(x0 + 4.6, 10 + (i % 2) * 8, x0 + 9.3, 28 + (i % 2) * 4); }
+        g.bezierCurveTo(62, 50, 60, 100, 32, 126); break;
+      default: g.bezierCurveTo(2, 100, 6, 30, 32, 2); g.bezierCurveTo(58, 30, 62, 100, 32, 126);   // tear
+    }
+    g.closePath();
+  }
+  function petal(type, rgb) {
+    const key = type + rgb;
+    if (spriteCache.has(key)) return spriteCache.get(key);
+    const c = document.createElement("canvas"); c.width = 64; c.height = 128;
+    const g = c.getContext("2d");
+    const grad = g.createLinearGradient(0, 128, 0, 0);
+    grad.addColorStop(0, "rgba(255,255,255,0.85)");
+    grad.addColorStop(0.35, `rgba(${rgb},0.62)`);
+    grad.addColorStop(1, `rgba(${rgb},0.16)`);
+    g.fillStyle = grad; petalPath(g, type); g.fill();
+    g.strokeStyle = "rgba(255,255,255,0.45)"; g.lineWidth = 2; g.stroke();
+    spriteCache.set(key, c); return c;
+  }
+  function glow(rgb) {
+    const key = "glow" + rgb;
+    if (spriteCache.has(key)) return spriteCache.get(key);
+    const c = document.createElement("canvas"); c.width = c.height = 64;
+    const g = c.getContext("2d");
+    const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grad.addColorStop(0, "rgba(255,255,250,1)");
+    grad.addColorStop(0.25, `rgba(${rgb},0.55)`);
+    grad.addColorStop(1, `rgba(${rgb},0)`);
+    g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+    spriteCache.set(key, c); return c;
+  }
+  function bell(rgb) {
+    const key = "bell" + rgb;
+    if (spriteCache.has(key)) return spriteCache.get(key);
+    const c = document.createElement("canvas"); c.width = c.height = 64;
+    const g = c.getContext("2d");
+    const grad = g.createLinearGradient(0, 0, 0, 64);
+    grad.addColorStop(0, `rgba(${rgb},0.5)`); grad.addColorStop(1, "rgba(255,255,255,0.9)");
+    g.fillStyle = grad;
+    g.beginPath(); g.moveTo(32, 4);
+    g.bezierCurveTo(10, 6, 12, 40, 4, 56); g.quadraticCurveTo(12, 50, 18, 58); g.quadraticCurveTo(25, 50, 32, 60);
+    g.quadraticCurveTo(39, 50, 46, 58); g.quadraticCurveTo(52, 50, 60, 56); g.bezierCurveTo(52, 40, 54, 6, 32, 4);
+    g.fill(); g.strokeStyle = "rgba(255,255,255,0.5)"; g.lineWidth = 2; g.stroke();
+    spriteCache.set(key, c); return c;
+  }
+  const GOLD = "255,214,130", WHITE = "255,250,240";
+  const SPARK = glow("242,199,126");
+
+  // ---------- 꽃 그리기 ----------
+  const ease = t => t <= 0 ? 0 : t >= 1 ? 1 : 1 - Math.pow(1 - t, 3);
+  const easeIO = t => t <= 0 ? 0 : t >= 1 ? 1 : t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+
+  // 방사형 꽃잎 (정면을 살짝 기울여 본 모양). b: 피어난 정도 0~1
+  function radial(spr, n, len, wid, b, squash = 0.8, rot = 0, spread = 1) {
+    for (let i = 0; i < n; i++) {
+      const open = rot + (i / n) * Math.PI * 2 * spread;
+      const a = open * b + (1 - b) * ((i / n - 0.5) * 0.5);        // 봉오리일 땐 위로 모였다가 벌어짐
+      ctx.save(); ctx.scale(1, squash * b + (1 - b)); ctx.rotate(a);
+      ctx.drawImage(spr, -wid / 2, -len, wid, len); ctx.restore();
+    }
+  }
+  // 부채꼴 꽃잎 (옆에서 본 모양)
+  function fan(spr, n, len, wid, b, spreadMax) {
+    const sp = 0.12 + spreadMax * b;
+    for (let i = 0; i < n; i++) {
+      const a = -sp + (2 * sp * i) / Math.max(1, n - 1);
+      ctx.save(); ctx.rotate(a); ctx.drawImage(spr, -wid / 2, -len, wid, len); ctx.restore();
+    }
+  }
+  function centerDisc(r, rgbFill, alpha) {
+    ctx.globalAlpha = alpha;
+    const g = glow(rgbFill);
+    ctx.drawImage(g, -r * 1.6, -r * 1.6, r * 3.2, r * 3.2);
+  }
+
+  // 꽃 머리: (0,0)이 꽃의 중심, S = 크기
+  function drawHead(kind, S, rgbArr, b, alpha, t) {
+    const rgb = rgbArr.join(",");
+    ctx.globalAlpha = alpha * (0.15 + 0.25 * b);
+    const gl = glow(rgb); ctx.drawImage(gl, -S * 1.7, -S * 1.7, S * 3.4, S * 3.4);
+    const pa = alpha * 0.78;
+    ctx.globalAlpha = pa;
+    const L = S * (0.35 + 0.65 * b);
+    switch (kind) {
+      case "carnation": {
+        const p = petal("ruffle", rgb);
+        [[1.0, 0.95, 9], [0.85, 0.7, 7], [0.68, 0.42, 5]].forEach(([ls, spr, n]) => fan(p, n, L * ls, L * 0.55, b, spr));
+        break;
+      }
+      case "violet": {
+        const p = petal("round", rgb);
+        ctx.save(); ctx.scale(1, 0.9);
+        [[-0.4, 0.85], [0.4, 0.85], [-1.6, 0.9], [1.6, 0.9], [Math.PI, 1.1]].forEach(([a, ls]) => {
+          ctx.save(); ctx.rotate(a * b); ctx.drawImage(p, -L * 0.36, -L * ls, L * 0.72, L * ls); ctx.restore();
+        });
+        ctx.restore(); centerDisc(S * 0.1, GOLD, alpha * b);
+        break;
+      }
+      case "daffodil": {
+        radial(petal("point", rgb), 6, L, L * 0.5, b, 0.78);
+        ctx.globalAlpha = pa;
+        const cup = ctx.createRadialGradient(0, 0, 0, 0, 0, L * 0.42);
+        cup.addColorStop(0, `rgba(${GOLD},0.95)`); cup.addColorStop(0.7, `rgba(${GOLD},0.55)`); cup.addColorStop(1, `rgba(${rgb},0)`);
+        ctx.fillStyle = cup; ctx.beginPath(); ctx.ellipse(0, 0, L * 0.4 * b + 1, L * 0.32 * b + 1, 0, 0, Math.PI * 2); ctx.fill();
+        // 가운데 나팔(부관): 금빛 테두리가 겹친 컵
+        ctx.globalAlpha = alpha * b; ctx.strokeStyle = `rgba(${GOLD},0.95)`; ctx.lineWidth = Math.max(1, S * 0.05);
+        ctx.beginPath(); ctx.ellipse(0, -L * 0.06, L * 0.3 * b + 1, L * 0.22 * b + 1, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.lineWidth = Math.max(1, S * 0.03); ctx.strokeStyle = `rgba(255,190,90,0.8)`;
+        ctx.beginPath(); ctx.ellipse(0, -L * 0.02, L * 0.17 * b + 1, L * 0.12 * b + 1, 0, 0, Math.PI * 2); ctx.stroke();
+        break;
+      }
+      case "daisy":
+        radial(petal("tear", rgb), 16, L, L * 0.26, b, 0.8);
+        centerDisc(S * 0.28 * (0.5 + 0.5 * b), GOLD, alpha);
+        break;
+      case "rose": {
+        const p = petal("round", rgb);
+        fan(p, 7, L, L * 0.6, b, 1.25); fan(p, 5, L * 0.78, L * 0.5, b, 0.85); fan(p, 3, L * 0.58, L * 0.45, b, 0.4);
+        ctx.globalAlpha = pa; ctx.strokeStyle = `rgba(${WHITE},0.5)`; ctx.lineWidth = Math.max(1, S * 0.03);
+        ctx.beginPath(); for (let k = 0; k < 18; k++) { const a = k * 0.6, r = (k / 18) * L * 0.3; ctx.lineTo(Math.cos(a) * r, -L * 0.28 + Math.sin(a) * r * 0.6); } ctx.stroke();
+        break;
+      }
+      case "lotus": {
+        const p = petal("tear", rgb);
+        fan(p, 7, L, L * 0.42, b, 1.2); fan(p, 5, L * 0.82, L * 0.4, b, 0.6);
+        centerDisc(S * 0.14, GOLD, alpha * b);
+        break;
+      }
+      case "sunflower": {
+        radial(petal("point", rgb), 20, L, L * 0.3, b, 0.85);
+        ctx.globalAlpha = alpha;
+        const r = S * 0.4 * (0.4 + 0.6 * b);
+        ctx.save(); ctx.scale(1, 0.85); ctx.globalCompositeOperation = "source-over";
+        ctx.fillStyle = "rgba(92,58,22,0.95)"; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = `rgba(${GOLD},0.8)`;
+        for (let k = 0; k < 40; k++) { const a = k * 2.39996, rr = r * Math.sqrt(k / 40) * 0.9; ctx.fillRect(Math.cos(a) * rr, Math.sin(a) * rr, Math.max(1, r * 0.06), Math.max(1, r * 0.06)); }
+        ctx.restore(); ctx.globalCompositeOperation = "lighter";
+        break;
+      }
+      case "aster":
+        radial(petal("thin", rgb), 28, L, L * 0.16, b, 0.8);
+        radial(petal("thin", rgb), 20, L * 0.72, L * 0.15, b, 0.8, 0.12);
+        centerDisc(S * 0.14, GOLD, alpha * b);
+        break;
+      case "cosmos":
+        radial(petal("notch", rgb), 8, L, L * 0.5, b, 0.82, 0.2);
+        centerDisc(S * 0.12, GOLD, alpha * b);
+        break;
+      case "mum":
+        for (let k = 0; k < 4; k++) radial(petal("tear", rgb), 14 + k * 5, L * (1 - k * 0.2), L * 0.2, b, 0.85, k * 0.13);
+        break;
+      case "poinsettia":
+        radial(petal("point", rgb), 6, L, L * 0.52, b, 0.8);
+        radial(petal("point", rgb), 6, L * 0.68, L * 0.42, b, 0.8, Math.PI / 6);
+        ctx.globalAlpha = alpha * b; ctx.fillStyle = `rgba(${GOLD},0.95)`;
+        for (let k = 0; k < 6; k++) { const a = k * 1.05; ctx.beginPath(); ctx.arc(Math.cos(a) * S * 0.07, Math.sin(a) * S * 0.06, Math.max(1, S * 0.035), 0, Math.PI * 2); ctx.fill(); }
+        break;
+    }
+    ctx.globalAlpha = alpha * 0.9;
+    const cr = Math.max(2, S * 0.1);
+    ctx.drawImage(gl, -cr, -cr, cr * 2, cr * 2);
+    ctx.globalAlpha = 1;
+  }
+
+  // 줄기와 잎, 그리고 꽃 머리: 탄생월마다 실제 꽃 모양을 따른 빛나는 꽃
+  function drawFlower(f, bx, by, scale, alpha, t, grow, bloom) {
+    const stemH = 230 * u * scale * f.sz * grow;
+    const S = 62 * u * scale * f.sz;
+    const sway = reduceMotion ? 0 : Math.sin(t * 0.8 + f.phase) * 0.04 * stemH;
+    const hx = bx + sway + f.bend * stemH * 0.3, hy = by - stemH;
+    const lily = f.kind === "lily";
+    ctx.globalCompositeOperation = "lighter";
+    ctx.strokeStyle = `rgba(156,203,132,${0.7 * alpha})`;
+    ctx.lineWidth = Math.max(1, 2.4 * u * scale);
+    ctx.beginPath(); ctx.moveTo(bx, by);
+    // 은방울꽃: 줄기 끝이 옆으로 휘어 내려오는 아치
+    const ax = hx + S * 2.4, ay = hy + S * 0.95;
+    if (lily) {
+      ctx.quadraticCurveTo(bx + f.bend * stemH, by - stemH * 0.6, hx, hy);
+      ctx.quadraticCurveTo(hx + S * 1.35, hy - S * 0.85, ax, ay);
+    } else ctx.quadraticCurveTo(bx + f.bend * stemH, by - stemH * 0.5, hx, hy);
+    ctx.stroke();
+    if (grow > 0.4) {
+      const lg = ease((grow - 0.4) / 0.6);
+      ctx.fillStyle = `rgba(130,190,110,${0.42 * alpha})`;
+      const leaves = lily ? [[0.06, -1, 0.36, 0.17], [0.1, 1, 0.32, 0.16]] : [[0.32, -1, 0.2, 0.17], [0.52, 1, 0.2, 0.17]];
+      leaves.forEach(([k, side, ln, wd]) => {
+        const lx = bx + (hx - bx) * k, ly = by - stemH * k, len = 230 * u * scale * f.sz * ln * lg;
+        ctx.save(); ctx.translate(lx, ly); ctx.rotate(side > 0 ? (lily ? -1.15 : -0.6) : Math.PI + (lily ? 1.15 : 0.6));
+        ctx.beginPath(); ctx.ellipse(len * 0.5, 0, len * 0.5, len * wd, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+      });
+    }
+    if (grow < 0.85) return;
+    const rgbArr = COLORS[f.c - 1].rgb, rgb = rgbArr.join(",");
+    if (lily) {
+      // 아치형 꽃대에 아래로 매달린 작은 종들 (끝으로 갈수록 작아짐)
+      const B = bell(rgb), g = glow(rgb);
+      const qx = hx + S * 1.35, qy = hy - S * 0.85;
+      for (let k = 0; k < 6; k++) {
+        const p = 0.2 + k * 0.14, bb = ease((bloom - k * 0.1) / 0.5);
+        if (bb <= 0) continue;
+        const x = (1 - p) * (1 - p) * hx + 2 * (1 - p) * p * qx + p * p * ax;
+        const y = (1 - p) * (1 - p) * hy + 2 * (1 - p) * p * qy + p * p * ay;
+        const r = S * (0.72 - k * 0.075) * bb, drop = S * 0.2;
+        ctx.globalAlpha = alpha * 0.6;
+        ctx.strokeStyle = `rgba(156,203,132,${0.7 * alpha})`; ctx.lineWidth = Math.max(1, 1.4 * u * scale);
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.quadraticCurveTo(x + drop * 0.3, y + drop * 0.3, x, y + drop); ctx.stroke();
+        ctx.globalAlpha = alpha * 0.3 * bb; ctx.drawImage(g, x - r, y + drop - r * 0.3, r * 2, r * 2);
+        ctx.globalAlpha = alpha * 0.9; ctx.drawImage(B, x - r / 2, y + drop, r, r);
+      }
+      ctx.globalAlpha = 1;
+      return;
+    }
+    ctx.save(); ctx.translate(hx, hy);
+    drawHead(f.kind, S, rgbArr, Math.max(0.06, bloom), alpha, t);
+    ctx.restore();
+  }
+
+  // =====================================================================
+  //  정원 상태
+  // =====================================================================
+  const field = [];            // 정원에 자리 잡은 꽃들 (x, z)
+  let stage = null;            // 언덕 위에서 피어나는 지금의 꽃
+  let soil = [], soilR = 0, fieldDim = 1;
+  let build = null;   // 새 꽃을 중심으로 화단이 퍼져나가며 피어나는 연출 { t, x, z, end }
+
+  function buildSoil() {
+    soil = []; soilR = fieldR + 0.55;
+    const n = Math.min(2600, Math.round(320 * soilR * soilR));
+    for (let i = 0; i < n; i++) {
+      const rr = Math.sqrt(Math.random()) * soilR, a = Math.random() * Math.PI * 2;
+      soil.push({ x: Math.cos(a) * rr, z: Math.sin(a) * rr, a: (0.2 + Math.random() * 0.5) * (1 - 0.6 * rr / soilR),
+        s: 0.006 + Math.random() * 0.012, w: 0.5 + Math.random() * 2.2, p: Math.random() * 6.28 });
+    }
+  }
+  function findSlot() {
+    for (let tries = 0; tries < 8; tries++) {
+      for (let k = 0; k < 60; k++) {
+        const rr = Math.sqrt(Math.random()) * fieldR, a = Math.random() * Math.PI * 2;
+        const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
+        if (field.every(f => Math.hypot(f.x - x, f.z - z) > SPACING)) return { x, z };
+      }
+      fieldR += 0.15;
+    }
+    const a = Math.random() * Math.PI * 2;
+    return { x: Math.cos(a) * fieldR, z: Math.sin(a) * fieldR };
+  }
+  function findFrontSlot() {   // 지금 시점에서 가까운(앞쪽) 빈자리 → 새 꽃이 잘 보이게
+    let best = null;
+    for (let k = 0; k < 120; k++) {
+      const rr = Math.sqrt(Math.random()) * fieldR, a = Math.random() * Math.PI * 2;
+      const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
+      if (!field.every(f => Math.hypot(f.x - x, f.z - z) > SPACING)) continue;
+      const q = project(x, 0, z); if (!q) continue;
+      const score = q[3] + Math.abs(q[0] - W / 2) / W;      // 가깝고 가운데일수록 좋음
+      if (!best || score < best.score) best = { x, z, score };
+    }
+    return best || findSlot();
+  }
+  function newFlower(m, c) {
+    return { m, c, kind: MONTHS[m - 1].kind, sz: 0.9 + Math.random() * 0.2, phase: Math.random() * 6.28, bend: (Math.random() - 0.5) * 0.3 };
+  }
+  function addToField(f, slot) {
+    f.x = slot.x; f.z = slot.z;
+    field.push(f);
+    fieldR = Math.max(fieldR, Math.hypot(f.x, f.z) + 0.2);
+    if (fieldR + 0.3 > soilR) buildSoil();
+    for (let k = 0; k < 16; k++) { const a = Math.random() * 6.28, rr = Math.random() * 0.18;
+      soil.push({ x: f.x + Math.cos(a) * rr, z: f.z + Math.sin(a) * rr, a: 0.35 + Math.random() * 0.45, s: 0.006 + Math.random() * 0.012, w: 0.5 + Math.random() * 2.2, p: Math.random() * 6.28 }); }
+    save();
+  }
+  function save() {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(field.map(f => ({ m: f.m, c: f.c, x: +f.x.toFixed(3), z: +f.z.toFixed(3), sz: f.sz, phase: f.phase, bend: f.bend })))); } catch (e) {}
+  }
+  function load() {
+    if (Q.get("reset") === "1") { try { localStorage.removeItem(STORE_KEY); } catch (e) {} return; }
+    try {
+      const arr = JSON.parse(localStorage.getItem(STORE_KEY) || "[]");
+      for (const d of arr) {
+        const f = newFlower(d.m, d.c); Object.assign(f, { sz: d.sz, phase: d.phase, bend: d.bend });
+        if (typeof d.x === "number" && typeof d.z === "number") { f.x = d.x; f.z = d.z; }
+        else { const slot = findSlot(); f.x = slot.x; f.z = slot.z; }       // 예전 2D 저장분은 새 자리로
+        field.push(f);
+        fieldR = Math.max(fieldR, Math.hypot(f.x, f.z) + 0.2);
+      }
+    } catch (e) {}
+  }
+
+  // ---------- 언덕 (쏟아진 모래가 쌓이는 곳) ----------
+  const mound = { h: 0, grains: [] };
+  const moundR = () => 40 * u + mound.h * 1.5;
+  const moundY = x => stageGY - mound.h * Math.exp(-Math.pow((x - stageX) / moundR(), 2));
+  const falling = [], splashes = [];
+
+  // =====================================================================
+  //  흐름: 다이얼 → 붓기 → 안정화 → 개화 → 정원으로
+  // =====================================================================
+  let month = 1, dialShown = 0, lastDialChange = -99;
+  let dialAngle = -Math.PI / 2;
+  const S = { pouring: false, endedAt: null, grams: null, color: null, started: 0 };
+
+  function setMonth(m, fromUser = true) {
+    m = ((Math.round(m) - 1) % 12 + 12) % 12 + 1;
+    if (m === month && !fromUser) return;
+    if (m !== month) tick();
+    month = m; lastDialChange = performance.now() / 1000;
+  }
+  function pourStart() {
+    if (S.pouring) return;
+    if (stage) { if (!stage.added) addToField(stage.f, findSlot()); stage = null; }   // 앞사람 꽃은 바로 정원에 심음
+    if (camShot) { camShot.flower.heroT = undefined; camShot = null; }
+    build = null;
+    mound.h = 0; mound.grains = [];                                              // 붓기 화면은 빈 바닥에서 시작
+    Object.assign(S, { pouring: true, endedAt: null, grams: null, color: null, started: performance.now() / 1000 });
+    lastDialChange = -99;
+  }
+  function pourEnd(grams) {
+    if (!S.pouring && S.endedAt === null) return;
+    S.pouring = false; S.endedAt = S.endedAt ?? performance.now() / 1000;
+    if (grams != null && !isNaN(grams)) setGrams(grams);
+  }
+  function setGrams(g) { S.grams = g; if (g >= MIN_G) S.color = colorOfGrams(g); else S.color = 0; }
+  function setColor(c) { S.color = Math.min(5, Math.max(1, Math.round(c))); }
+
+  function bloomNow(now) {
+    const f = newFlower(month, S.color);
+    stage = { f, born: now, phase: "growing", label: `${month}월의 ${MONTHS[month - 1].flower}`, sub: `${COLORS[S.color - 1].name} 자아` };
+    chime();
+  }
+  function handoff(now) {
+    if (!stage || stage.phase !== "growing") return;
+    const slot = findFrontSlot();
+    const f = stage.f;
+    f.heroT = now;                                   // 정원 속 같은 꽃이 이 순간부터 나타남
+    addToField(f, slot); stage.added = true;
+    const far = field.reduce((m, o) => Math.max(m, Math.hypot(o.x - slot.x, o.z - slot.z)), 0);
+    build = { t: now, x: slot.x, z: slot.z, end: now + 0.5 + far * 0.7 + 2.6 };
+    camShot = { t0: now, dur: 5.5, slot, sx: stageX, sy: moundY(stageX), sz: f.sz, flower: f };
+    stage.phase = "handoff"; stage.hs = now; stage.h0 = mound.h;
+  }
+
+  // =====================================================================
+  //  업데이트
+  // =====================================================================
+  function update(dt, now) {
+    // 다이얼 보이기/숨기기
+    const wantDial = !S.pouring && S.endedAt === null && now - lastDialChange < DIAL_HIDE_S;
+    dialShown += ((wantDial ? 1 : 0) - dialShown) * Math.min(1, dt * (wantDial ? 6 : 2));
+    const target = -Math.PI / 2 + (month - 1) * Math.PI / 6;
+    let d = target - dialAngle; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2;
+    dialAngle += d * Math.min(1, dt * 10);
+
+    // 모래 기둥
+    let rate = 0;
+    if (S.pouring) rate = Math.min(1, (now - S.started) / 0.15) * (reduceMotion ? 80 : 300);   // 멈추면 즉시 0
+    const n = Math.floor(rate * dt + Math.random());
+    for (let i = 0; i < n && falling.length < 1500; i++) {
+      falling.push({ x: stageX + (Math.random() + Math.random() - 1) * 7 * u, y: -Math.random() * 20 * u,
+        vy: (950 + Math.random() * 450) * u, vx: (Math.random() - 0.5) * 34 * u, trail: (24 + Math.random() * 60) * u,
+        a: 0.35 + Math.random() * 0.6, s: (1.2 + Math.random() * 2.2) * u });
+    }
+    for (let i = falling.length - 1; i >= 0; i--) {
+      const g = falling[i];
+      g.y += g.vy * dt; g.x += g.vx * dt;
+      const floor = moundY(g.x);
+      if (g.y >= floor) {
+        mound.h = Math.min(140 * u, mound.h + 0.11 * u);
+        const gx = stageX + (Math.random() + Math.random() + Math.random() - 1.5) * moundR() * 0.9;
+        const top = moundY(gx);
+        if (mound.grains.length < 2600) mound.grains.push({ dx: gx - stageX, fy: Math.random(), s: (0.6 + Math.random() * 1.6) * u, a: 0.35 + Math.random() * 0.6, w: 0.5 + Math.random() * 2.5, p: Math.random() * 6.28 });
+        if (splashes.length < 400 && Math.random() < 0.6) splashes.push({ x: g.x, y: floor, vx: (Math.random() - 0.5) * 90 * u, vy: -(20 + Math.random() * 50) * u, age: 0, life: 0.4 + Math.random() * 0.5 });
+        falling.splice(i, 1);
+      }
+    }
+    for (let i = splashes.length - 1; i >= 0; i--) {
+      const p = splashes[i]; p.age += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 160 * u * dt;
+      if (p.age >= p.life) splashes.splice(i, 1);
+    }
+
+    // 안정화가 끝나고 색이 정해지면 꽃을 피움
+    if (S.endedAt !== null && now - S.endedAt >= SETTLE_S) {
+      if (S.color === 0) { note("모래가 너무 적어서 꽃을 피우지 않았어요"); S.endedAt = null; }
+      else if (S.color) { bloomNow(now); S.endedAt = null; }
+      else if (now - S.endedAt > 5) { note("무게를 받지 못해 기본 색으로 피웠어요"); S.color = 3; }
+    }
+
+    // 지금의 꽃: 자라고 → 잠시 머물고 → 정원으로
+    if (stage) {
+      const age = now - stage.born;
+      if (stage.phase === "growing" && age > 7.5) handoff(now);
+      if (stage.phase === "handoff" && now - stage.hs > 1.6) { stage = null; mound.grains = []; mound.h = 0; }
+    }
+  }
+
+  // =====================================================================
+  //  그리기
+  // =====================================================================
+  const GALLERY = Q.get("gallery") === "1";
+  let galleryColor = 3;
+  function drawGallery(now) {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.globalCompositeOperation = "source-over"; ctx.globalAlpha = 1;
+    ctx.fillStyle = "#0B0907"; ctx.fillRect(0, 0, W, H);
+    for (let i = 0; i < 12; i++) {
+      const col = i % 6, row = Math.floor(i / 6);
+      const x = W * (col + 0.5) / 6, y = H * (row === 0 ? 0.46 : 0.92);
+      const f = { m: i + 1, c: galleryColor, kind: MONTHS[i].kind, sz: 1, phase: i, bend: 0.05 };
+      drawFlower(f, x, y, 0.62 * Math.min(1, W / 1100), 1, now, 1, 1);
+      ctx.globalCompositeOperation = "source-over"; ctx.fillStyle = "rgba(239,230,216,0.8)"; ctx.textAlign = "center";
+      ctx.font = `${Math.round(Math.max(12, 15 * u))}px "Gowun Batang", serif`;
+      ctx.fillText(`${i + 1}월 ${MONTHS[i].flower}`, x, y + 22 * u);
+    }
+    ctx.fillStyle = "rgba(242,199,126,0.85)"; ctx.textAlign = "left";
+    ctx.fillText(`색 ${galleryColor}: ${COLORS[galleryColor - 1].name}  (숫자 1~5로 바꾸기)`, 18 * u, H - 16 * u);
+  }
+
+  function draw(now) {
+    if (GALLERY) { drawGallery(now); return; }
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.globalCompositeOperation = "source-over"; ctx.globalAlpha = 1;
+    ctx.fillStyle = "#0B0907"; ctx.fillRect(0, 0, W, H);
+
+    // 장면: [정원] → 붓기·개화 동안 정원이 사라짐 → 꽃이 정원으로 갈 때 다시 나타남
+    const focus = S.pouring || S.endedAt !== null || (stage && stage.phase === "growing");
+    fieldDim += ((focus ? 0 : 1) - fieldDim) * (focus ? 0.06 : 0.025);
+    if (build) { fieldDim = 1; if (now > build.end) build = null; }
+    // 3D 정원의 흙 (반짝이는 모래 바닥)
+    updateCamera(now);
+    ctx.globalCompositeOperation = "lighter";
+    for (const p of soil) {
+      const q = project(p.x, 0, p.z); if (!q) continue;
+      const spread = build ? ease((now - build.t - Math.hypot(p.x - build.x, p.z - build.z) * 0.5) / 1.0) : fieldDim;
+      const a = p.a * fogAlpha(q[3]) * spread * (reduceMotion ? 0.7 : 0.45 + 0.55 * Math.sin(now * p.w + p.p));
+      if (a <= 0.02) continue;
+      const sz = Math.max(1, p.s * q[2] * 4);
+      ctx.globalAlpha = a; ctx.drawImage(SPARK, q[0] - sz / 2, q[1] - sz / 2, sz, sz);
+    }
+    ctx.globalAlpha = 1;
+    // 3D 정원의 꽃 (먼 것부터)
+    const vis = [];
+    for (const f of field) { const q = project(f.x, 0, f.z); if (q) vis.push([q, f]); }
+    vis.sort((a, b) => b[0][3] - a[0][3]);
+    for (const [q, f] of vis) {
+      if (f.heroT !== undefined) { drawFlower(f, q[0], q[1], flowerScale(q[2]), fogAlpha(q[3]) * Math.min(1, (now - f.heroT) / 0.6), now, 1, 1); continue; }
+      if (build) {
+        const t0 = now - build.t - 0.5 - Math.hypot(f.x - build.x, f.z - build.z) * 0.7;
+        const g = ease(t0 / 1.4), b = ease((t0 - 0.9) / 1.4);
+        if (g > 0) drawFlower(f, q[0], q[1], flowerScale(q[2]), fogAlpha(q[3]) * Math.min(1, g * 1.5), now, g, b);
+        continue;
+      }
+      drawFlower(f, q[0], q[1], flowerScale(q[2]), fogAlpha(q[3]) * fieldDim, now, 1, 1);
+    }
+
+    // 언덕
+    if (mound.h > 0.5) {
+      const R = moundR();
+      const grad = ctx.createRadialGradient(stageX, stageGY, 0, stageX, stageGY, R * 2.2);
+      grad.addColorStop(0, `rgba(242,199,126,${Math.min(0.22, mound.h / (300 * u)) * (stage && stage.phase === "handoff" ? Math.max(0, 1 - (now - stage.hs) / 1.4) : 1)})`); grad.addColorStop(1, "rgba(242,199,126,0)");
+      ctx.fillStyle = grad; ctx.fillRect(stageX - R * 2.4, stageGY - R * 2.4, R * 4.8, H - (stageGY - R * 2.4));
+      const fade = stage && stage.phase === "handoff" ? Math.max(0, 1 - (now - stage.hs) / 1.4) : 1;
+      for (const g of mound.grains) {
+        const x = stageX + g.dx, top = moundY(x);
+        const y = top + (stageGY - top) * g.fy;
+        const a = g.a * fade * (reduceMotion ? 0.8 : 0.55 + 0.45 * Math.sin(now * g.w + g.p));
+        if (a <= 0.02) continue;
+        ctx.globalAlpha = a; ctx.drawImage(SPARK, x - g.s * 2, y - g.s * 2, g.s * 4, g.s * 4);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // 지금의 꽃
+    if (stage) {
+      const age = now - stage.born;
+      const grow = ease(age / 2.4), bloom = ease((age - 2.0) / 2.4);
+      if (stage.phase === "handoff") {
+        const k = Math.max(0, 1 - (now - stage.hs) / 0.6);
+        if (k > 0) drawFlower(stage.f, stageX, moundY(stageX), 1, k, now, 1, 1);
+      } else {
+        drawFlower(stage.f, stageX, moundY(stageX), 1, 1, now, grow, bloom);
+        // 꽃 이름
+        const la = Math.min(1, Math.max(0, (age - 3) / 1)) * Math.min(1, Math.max(0, (7.5 - age) / 0.8));
+        if (la > 0) {
+          ctx.globalCompositeOperation = "source-over"; ctx.textAlign = "center";
+          ctx.fillStyle = `rgba(239,230,216,${0.9 * la})`;
+          ctx.font = `700 ${Math.round(Math.max(18, 26 * u))}px "Gowun Batang", serif`;
+          ctx.fillText(stage.label, stageX, stageGY + 42 * u);
+          ctx.fillStyle = `rgba(242,199,126,${0.8 * la})`;
+          ctx.font = `${Math.round(Math.max(13, 16 * u))}px "Gowun Batang", serif`;
+          ctx.fillText(stage.sub, stageX, stageGY + 70 * u);
+        }
+      }
+    }
+
+    // 쏟아지는 모래
+    ctx.globalCompositeOperation = "lighter";
+    ctx.strokeStyle = "rgba(255,226,170,0.22)"; ctx.lineWidth = Math.max(0.8, u);
+    ctx.beginPath(); for (const g of falling) { ctx.moveTo(g.x - g.vx * 0.02, g.y - g.trail); ctx.lineTo(g.x, g.y); } ctx.stroke();
+    for (const g of falling) { ctx.globalAlpha = g.a; ctx.drawImage(SPARK, g.x - g.s * 2, g.y - g.s * 2, g.s * 4, g.s * 4); }
+    for (const p of splashes) { ctx.globalAlpha = (1 - p.age / p.life) * 0.8; const sz = 4 * u; ctx.drawImage(SPARK, p.x - sz / 2, p.y - sz / 2, sz, sz); }
+    ctx.globalAlpha = 1;
+
+    if (dialShown > 0.01) drawDial(now);
+  }
+
+  // ---------- 탄생월 다이얼 ----------
+  function drawDial(now) {
+    const a = dialShown, cx = W / 2, cy = H * 0.44, R = Math.min(W * 0.36, H * 0.36);
+    ctx.save();
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = `rgba(11,9,7,${0.55 * a})`; ctx.fillRect(0, 0, W, H);   // 뒤 정원을 살짝 어둡게
+    ctx.globalCompositeOperation = "lighter";
+    // 바깥 빛나는 링
+    ctx.shadowColor = "rgba(242,170,80,0.9)"; ctx.shadowBlur = 22 * u;
+    ctx.strokeStyle = `rgba(255,214,150,${0.95 * a})`; ctx.lineWidth = Math.max(1.5, 3 * u);
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+    ctx.shadowBlur = 0;
+    // 안쪽 눈금
+    const r1 = R * 0.72;
+    for (let i = 0; i < 120; i++) {
+      const ang = -Math.PI / 2 + i * Math.PI / 60, major = i % 10 === 0, mid = i % 5 === 0;
+      const l = major ? 12 : mid ? 6 : 3;
+      ctx.strokeStyle = `rgba(255,214,150,${(major ? 0.95 : 0.55) * a})`; ctx.lineWidth = major ? Math.max(1, 2 * u) : Math.max(0.6, u);
+      ctx.beginPath(); ctx.moveTo(cx + Math.cos(ang) * (r1 - l * u), cy + Math.sin(ang) * (r1 - l * u)); ctx.lineTo(cx + Math.cos(ang) * (r1 + l * u * 0.6), cy + Math.sin(ang) * (r1 + l * u * 0.6)); ctx.stroke();
+    }
+    // 달 이름
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (let i = 0; i < 12; i++) {
+      const ang = -Math.PI / 2 + i * Math.PI / 6, sel = i === month - 1;
+      ctx.fillStyle = `rgba(255,236,205,${(sel ? 1 : 0.7) * a})`;
+      ctx.font = `600 ${Math.round(R * (sel ? 0.085 : 0.07))}px "Cormorant Garamond", "Gowun Batang", serif`;
+      ctx.fillText(MONTHS[i].en, cx + Math.cos(ang) * R * 0.86, cy + Math.sin(ang) * R * 0.86);
+    }
+    // 선택 표시 점과 큰 글자
+    const dx = cx + Math.cos(dialAngle) * R, dy = cy + Math.sin(dialAngle) * R;
+    ctx.globalAlpha = a; const g = glow("255,214,150"); ctx.drawImage(g, dx - 26 * u, dy - 26 * u, 52 * u, 52 * u);
+    ctx.fillStyle = `rgba(255,255,250,${a})`; ctx.beginPath(); ctx.arc(dx, dy, Math.max(4, 9 * u), 0, Math.PI * 2); ctx.fill();
+    ctx.shadowColor = "rgba(242,170,80,0.9)"; ctx.shadowBlur = 18 * u;
+    ctx.fillStyle = `rgba(255,240,215,${a})`; ctx.font = `600 ${Math.round(R * 0.14)}px "Cormorant Garamond", "Gowun Batang", serif`;
+    ctx.textAlign = Math.cos(dialAngle) >= 0 ? "left" : "right";
+    ctx.fillText(MONTHS[month - 1].en, dx + Math.sign(Math.cos(dialAngle) || 1) * 26 * u, dy);
+    ctx.shadowBlur = 0;
+    // 아래 반투명 안내
+    ctx.globalCompositeOperation = "source-over"; ctx.textAlign = "center"; ctx.globalAlpha = 1;
+    ctx.fillStyle = `rgba(239,230,216,${0.75 * a})`;
+    ctx.font = `${Math.round(Math.max(16, 22 * u))}px "Gowun Batang", serif`;
+    ctx.fillText(`${month}월 · ${MONTHS[month - 1].flower}`, cx, Math.min(H - 40 * u, cy + R + 70 * u));
+    ctx.restore();
+  }
+
+  // =====================================================================
+  //  소리 (맑은 눈금 소리, 꽃 필 때 종소리)
+  // =====================================================================
+  let audio = null;
+  function unlockAudio() {
+    try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); document.getElementById("sound").style.display = "none"; } catch (e) {}
+  }
+  function tone(freq, start, dur, vol) {
+    if (!audio || audio.state !== "running") return;
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = "sine"; o.frequency.value = freq;
+    g.gain.setValueAtTime(0, audio.currentTime + start);
+    g.gain.linearRampToValueAtTime(vol, audio.currentTime + start + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + start + dur);
+    o.connect(g).connect(audio.destination); o.start(audio.currentTime + start); o.stop(audio.currentTime + start + dur + 0.05);
+  }
+  const tick = () => { tone(1568, 0, 0.22, 0.12); tone(3136, 0, 0.12, 0.04); };
+  const chime = () => { [784, 988, 1175, 1568].forEach((f, i) => tone(f, i * 0.12, 1.4, 0.07)); };
+  document.getElementById("sound").onclick = unlockAudio;
+  ["pointerdown", "keydown"].forEach(ev => addEventListener(ev, unlockAudio, { once: true }));
+
+  // =====================================================================
+  //  신호 받기 (아두이노 USB 직접 / 터치디자이너 웹소켓, 형식 같음)
+  //   M,4  또는 /birth_month 4      현재 탄생월
+  //   START, P,1  또는 /is_pouring 1   붓기 시작
+  //   END,35.2                       붓기 끝 + 방금 부은 g
+  //   P,0  또는 /is_pouring 0         붓기 끝 (무게나 색은 따로)
+  //   W,35.2  또는 /weight 35.2       방금 부은 g
+  //   C,3  또는 /color_id 3           색 번호 1~5 (터치디자이너에서 바꿔 보낼 때)
+  // =====================================================================
+  let status = "", noteText = "", noteUntil = 0;
+  const note = s => { noteText = s; noteUntil = performance.now() / 1000 + 4; };
+  // ---- Hk님 규격: 0.1초마다 들어오는 상태 JSON ----
+  //  {"is_pouring": 0 또는 1, "color_id": 0~5, "birth_month": 1~12}
+  //  · birth_month가 바뀔 때만 다이얼 표시 + 효과음
+  //  · is_pouring 0→1: 모래가 쏟아지기 시작 / 1→0: 모래가 멈추고 1.2초 뒤 개화
+  //  · 1→0 순간과 그 뒤 1.2초 동안 들어온 color_id 중 마지막 값으로 색을 정함 (0이면 꽃을 피우지 않음)
+  let prevPouring = 0, lastStateAt = 0;
+  function handleState(o) {
+    lastStateAt = performance.now() / 1000;
+    const p = Number(o.is_pouring) ? 1 : 0;
+    const c = Math.round(Number(o.color_id));
+    const m = Math.round(Number(o.birth_month));
+    if (!S.pouring && S.endedAt === null && m >= 1 && m <= 12 && m !== month) setMonth(m);
+    if (p === 1 && prevPouring === 0) pourStart();
+    if (p === 0 && prevPouring === 1) pourEnd(null);
+    if (S.endedAt !== null && !isNaN(c)) S.color = c >= 1 && c <= 5 ? c : 0;
+    prevPouring = p;
+  }
+
+  function handleLine(line) {
+    const t = line.trim();
+    if (t.startsWith("{")) { try { handleState(JSON.parse(t)); } catch (e) { /* 잘린 줄은 무시 */ } return; }
+    const parts = line.trim().replace(/^\//, "").split(/[,\s]+/);
+    const cmd = (parts[0] || "").toUpperCase(), val = parseFloat(parts[1]);
+    if (cmd === "M" || cmd === "MONTH" || cmd === "BIRTH_MONTH") { if (val >= 1 && val <= 12 && Math.round(val) !== month) setMonth(val); }
+    else if (cmd === "START") pourStart();
+    else if (cmd === "END") pourEnd(isNaN(val) ? null : val);
+    else if (cmd === "P" || cmd === "IS_POURING") { if (val >= 1) pourStart(); else pourEnd(null); }
+    else if (cmd === "W" || cmd === "WEIGHT") { if (S.endedAt !== null || !S.pouring) setGrams(val); }
+    else if (cmd === "C" || cmd === "COLOR_ID") { if (val >= 1) setColor(val); }
+  }
+  window.selfGarden = { handleLine, handleState, setMonth, pourStart, pourEnd, setGrams, setColor };
+
+  async function readStream(readable) {
+    const reader = readable.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value; let i;
+      while ((i = buf.indexOf("\n")) >= 0) { handleLine(buf.slice(0, i)); buf = buf.slice(i + 1); }
+    }
+  }
+  async function openPort(port) {
+    await port.open({ baudRate: 9600 });
+    status = "아두이노 연결됨"; document.getElementById("serial").textContent = "아두이노 연결됨";
+    try { await readStream(port.readable); } catch (e) { console.error(e); }
+    status = "센서 연결이 끊겼어요"; document.getElementById("serial").textContent = "아두이노 연결";
+  }
+  document.getElementById("serial").onclick = async () => {
+    if (!("serial" in navigator)) { note("센서 연결은 크롬이나 엣지에서만 돼요"); return; }
+    try { await openPort(await navigator.serial.requestPort()); }
+    catch (e) { if (e.name !== "NotFoundError") note("포트를 열지 못했어요. 시리얼 모니터를 닫고 다시 눌러 주세요"); }
+  };
+  if ("serial" in navigator) navigator.serial.getPorts().then(ps => { if (ps[0]) openPort(ps[0]).catch(() => {}); });
+
+  // 터치디자이너: ?ws=ws://localhost:9980
+  const WS_URL = Q.get("ws");
+  function connectWS() {
+    if (!WS_URL) return;
+    const ws = new WebSocket(WS_URL);
+    ws.onopen = () => { status = "터치디자이너 연결됨"; };
+    ws.onmessage = e => String(e.data).split("\n").forEach(l => l.trim() && handleLine(l));
+    ws.onclose = () => { status = "터치디자이너 다시 연결 중"; setTimeout(connectWS, 2000); };
+  }
+  connectWS();
+
+  // =====================================================================
+  //  키보드·데모 (센서 없이 시험)
+  // =====================================================================
+  let spaceDown = 0;
+  // 아두이노 없이 Hk님 규격 그대로 흉내: 1.5초 동안 is_pouring 1 → 0 (color_id = 누른 숫자)
+  function testPour(c) {
+    if (S.pouring) return;
+    let n = 0;
+    const id = setInterval(() => {
+      const pouring = n < 15 ? 1 : 0;
+      handleState({ is_pouring: pouring, color_id: pouring ? 0 : c, birth_month: month });
+      if (++n > 27) clearInterval(id);
+    }, 100);
+  }
+  addEventListener("keydown", e => {
+    if (e.repeat) return;
+    if (e.key === "ArrowRight") setMonth(month + 1);
+    else if (e.key === "ArrowLeft") setMonth(month - 1);
+    else if (e.code === "Space") { e.preventDefault(); spaceDown = performance.now(); pourStart(); }
+    else if (GALLERY && /^[1-5]$/.test(e.key)) galleryColor = Number(e.key);
+    else if (/^[0-5]$/.test(e.key)) testPour(Number(e.key));
+    else if (e.key === "d" || e.key === "D") demo();
+    else if (e.key === "f" || e.key === "F") toggleFull();
+    else if (e.key === "R" && e.shiftKey && confirm("정원을 비울까요?")) { try { localStorage.removeItem(STORE_KEY); } catch (er) {} location.reload(); }
+  });
+  addEventListener("keyup", e => {
+    if (e.code === "Space" && spaceDown) { const sec = (performance.now() - spaceDown) / 1000; spaceDown = 0; pourEnd(Math.max(10, sec * 60)); }
+  });
+  let dragPrev = null;
+  canvas.addEventListener("pointerdown", e => { dragPrev = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener("pointermove", e => {
+    if (!dragPrev) return;
+    dragYaw -= (e.clientX - dragPrev.x) * 0.005; dragPitch += (e.clientY - dragPrev.y) * 0.003;
+    dragPrev = { x: e.clientX, y: e.clientY };
+  });
+  ["pointerup", "pointercancel"].forEach(ev => canvas.addEventListener(ev, () => { dragPrev = null; }));
+  addEventListener("blur", () => { if (spaceDown) { const sec = (performance.now() - spaceDown) / 1000; spaceDown = 0; pourEnd(Math.max(10, sec * 60)); } });
+  canvas.addEventListener("wheel", e => { e.preventDefault(); if (!S.pouring) setMonth(month + (e.deltaY > 0 ? 1 : -1)); }, { passive: false });
+
+  let demoBusy = false;
+  async function demo() {
+    if (demoBusy) return; demoBusy = true;
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    const target = 1 + Math.floor(Math.random() * 12);
+    while (month !== target) { setMonth(month + 1); await wait(170); }
+    await wait(3300);
+    pourStart(); await wait(2200 + Math.random() * 2500);
+    pourEnd(40 + Math.random() * 320);
+    demoBusy = false;
+  }
+  document.getElementById("demo").onclick = demo;
+  function toggleFull() { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.(); }
+  document.getElementById("full").onclick = toggleFull;
+
+  let idleT = 0;
+  const poke = () => { document.body.classList.remove("idle"); clearTimeout(idleT); idleT = setTimeout(() => document.body.classList.add("idle"), 4000); };
+  ["pointermove", "pointerdown", "keydown"].forEach(ev => addEventListener(ev, poke));
+
+  // =====================================================================
+  //  시작
+  // =====================================================================
+  resize();
+  load();
+  const seedN = Math.min(150, Number(Q.get("seed") || 0));
+  for (let i = 0; i < seedN; i++) addToField(newFlower(1 + Math.floor(Math.random() * 12), 1 + Math.floor(Math.random() * 5)), findSlot());
+  buildSoil();
+  poke();
+
+  let last = performance.now();
+  function frame(t) {
+    const dt = Math.min(0.05, (t - last) / 1000); last = t;
+    const now = t / 1000;
+    update(dt, now); draw(now);
+    const extra = now < noteUntil ? noteText : status;
+    hudEl.textContent = `정원에 핀 꽃 ${field.length + (stage ? 1 : 0)}송이` + (extra ? `  ·  ${extra}` : "");
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

@@ -73,3 +73,12 @@
 ## 센서 연결
 아두이노(적외선 + 무게센서) 연결 방법은 `SENSOR_GUIDE.md`, 예시 코드는 `arduino/sand_garden/sand_garden.ino`를 보세요.
 전시 화면 오른쪽 위 `센서 연결` 버튼으로 아두이노를 연결합니다 (크롬·엣지).
+
+---
+
+# 자아의 정원 (self-garden/)
+탄생월 다이얼로 꽃 종류(12종)를, 부은 모래의 무게로 색(5가지)을 정해 한 사람당 한 송이의 탄생화를 피우는 버전입니다.
+- 전시 화면: `https://arang2709.github.io/sand-of-time/self-garden/`
+- 12종 꽃 미리보기: `https://arang2709.github.io/sand-of-time/self-garden/?gallery=1`
+- 아두이노 신호: 0.1초마다 `{"is_pouring": 0, "color_id": 3, "birth_month": 5}` 한 줄 (9600 baud)
+- 연결 방법과 시험 키: `self-garden/GUIDE.md`, 아두이노 예시: `arduino/self_garden/self_garden.ino`
