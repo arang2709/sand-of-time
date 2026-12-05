@@ -527,6 +527,7 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
     build = { t: now, x: slot.x, z: slot.z, end: now + 0.5 + far * 0.7 + 2.6 };
     camShot = { t0: now, dur: 5.5, slot, sx: stageX, sy: moundY(stageX), sz: f.sz, flower: f };
     stage.phase = "handoff"; stage.hs = now; stage.h0 = mound.h;
+    gardenSound();
   }
 
   // =====================================================================
@@ -741,14 +742,41 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
   }
 
   // =====================================================================
-  //  소리 (맑은 눈금 소리, 꽃 필 때 종소리)
+  //  소리: sounds/ 폴더의 파일(배경 음악·다이얼·모래·개화·정원)을 쓰고,
+  //  파일이 없으면(예: GitHub 주소) 코드로 만든 눈금 소리·종소리로 대신함
+  //  ?mute=1 소리 끄기 · ?bgm=0.3 배경 음악 크기(0~1)
   // =====================================================================
-  let audio = null;
+  const MUTE = Q.get("mute") === "1";
+  const BGM_VOL = Math.min(1, Math.max(0, Number(Q.get("bgm") || 0.35)));
+  let audio = null, filesOK = false, started = false;
+  const mk = (name, loop, vol) => { const a = new Audio("sounds/" + name); a.loop = loop; a.volume = vol; a.preload = "auto"; return a; };
+  const SND = MUTE ? null : { bgm: mk("bgm.mp3", true, 0), sand: mk("sand.wav", true, 0) };
+  const ONE = {};                                   // 한 번 울리는 소리: 겹쳐 울릴 수 있게 몇 개씩 준비
+  if (SND) {
+    SND.bgm.addEventListener("canplaythrough", () => { filesOK = true; }, { once: true });
+    [["dial", "dial.mp3", 0.55, 4], ["bloom", "bloom.mp3", 0.9, 2], ["garden", "garden.mp3", 0.75, 2]].forEach(([k, n, v, c]) => {
+      ONE[k] = { i: 0, list: Array.from({ length: c }, () => mk(n, false, v)) };
+    });
+  }
+  const soundLog = [];
+  function play(k) {
+    const p = ONE[k]; if (!p || !started) return false;
+    soundLog.push(k);
+    const a = p.list[p.i++ % p.list.length];
+    try { a.currentTime = 0; const r = a.play(); if (r) r.catch(() => {}); } catch (e) { return false; }
+    return true;
+  }
   function unlockAudio() {
-    try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); document.getElementById("sound").style.display = "none"; } catch (e) {}
+    try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (e) {}
+    document.getElementById("sound").style.display = "none";
+    if (SND && !started) {
+      started = true;
+      [SND.bgm, SND.sand, ...Object.values(ONE).flatMap(p => p.list)].forEach(a => a.load());
+      const r = SND.bgm.play(); if (r) r.catch(() => {});
+    }
   }
   function tone(freq, start, dur, vol) {
-    if (!audio || audio.state !== "running") return;
+    if (MUTE || !audio || audio.state !== "running") return;
     const o = audio.createOscillator(), g = audio.createGain();
     o.type = "sine"; o.frequency.value = freq;
     g.gain.setValueAtTime(0, audio.currentTime + start);
@@ -756,8 +784,26 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
     g.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + start + dur);
     o.connect(g).connect(audio.destination); o.start(audio.currentTime + start); o.stop(audio.currentTime + start + dur + 0.05);
   }
-  const tick = () => { tone(1568, 0, 0.22, 0.12); tone(3136, 0, 0.12, 0.04); };
-  const chime = () => { [784, 988, 1175, 1568].forEach((f, i) => tone(f, i * 0.12, 1.4, 0.07)); };
+  let lastTick = 0;
+  const tick = () => {
+    const t = performance.now(); if (t - lastTick < 60) return; lastTick = t;     // 다이얼을 빨리 돌려도 소리가 뭉개지지 않게
+    if (!(filesOK && play("dial"))) { tone(1568, 0, 0.22, 0.12); tone(3136, 0, 0.12, 0.04); }
+  };
+  const chime = () => { if (!(filesOK && play("bloom"))) [784, 988, 1175, 1568].forEach((f, i) => tone(f, i * 0.12, 1.4, 0.07)); };
+  const gardenSound = () => { if (filesOK) play("garden"); };
+  // 매 프레임: 붓는 동안 모래 소리를 켜고(멈추면 0.15초 안에 끔), 배경 음악은 붓는 동안 살짝 낮춤
+  function updateSound(dt) {
+    if (!SND || !started) return;
+    const ramp = (a, target, speed) => {
+      const v = a.volume + Math.sign(target - a.volume) * Math.min(Math.abs(target - a.volume), speed * dt);
+      a.volume = Math.min(1, Math.max(0, v));
+    };
+    const sandOn = S.pouring;
+    if (sandOn && SND.sand.paused) { try { SND.sand.currentTime = 0; const r = SND.sand.play(); if (r) r.catch(() => {}); } catch (e) {} }
+    ramp(SND.sand, sandOn ? 0.7 : 0, sandOn ? 4 : 5);
+    if (!sandOn && SND.sand.volume === 0 && !SND.sand.paused) SND.sand.pause();
+    ramp(SND.bgm, S.pouring ? BGM_VOL * 0.6 : BGM_VOL, 0.4);
+  }
   document.getElementById("sound").onclick = unlockAudio;
   ["pointerdown", "keydown"].forEach(ev => addEventListener(ev, unlockAudio, { once: true }));
 
@@ -806,7 +852,8 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
   window.selfGarden = { handleLine, handleState, setMonth, pourStart, pourEnd, setGrams, setColor,
     // 점검용: 지금 상태 읽기
     state: () => ({ month, pouring: S.pouring, settling: S.endedAt !== null, color: S.color, flowers: field.length,
-      stage: stage ? { label: stage.label, sub: stage.sub, phase: stage.phase, m: stage.f.m, c: stage.f.c } : null, status, note: noteText }) };
+      stage: stage ? { label: stage.label, sub: stage.sub, phase: stage.phase, m: stage.f.m, c: stage.f.c } : null, status, note: noteText,
+      sound: SND ? { files: filesOK, started, bgm: !SND.bgm.paused, sand: !SND.sand.paused, sandVol: +SND.sand.volume.toFixed(2), played: soundLog.slice(-8) } : null }) };
 
   async function readStream(readable) {
     const reader = readable.pipeThrough(new TextDecoderStream()).getReader();
@@ -921,7 +968,7 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
   function frame(t) {
     const dt = Math.min(0.05, (t - last) / 1000); last = t;
     const now = t / 1000;
-    update(dt, now); draw(now);
+    update(dt, now); draw(now); updateSound(dt);
     const extra = now < noteUntil ? noteText : status;
     hudEl.textContent = `정원에 핀 꽃 ${field.length + (stage ? 1 : 0)}송이` + (extra ? `  ·  ${extra}` : "");
     requestAnimationFrame(frame);
