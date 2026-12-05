@@ -679,10 +679,7 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
           ctx.globalCompositeOperation = "source-over"; ctx.textAlign = "center";
           ctx.fillStyle = `rgba(239,230,216,${0.9 * la})`;
           ctx.font = `700 ${Math.round(Math.max(18, 26 * u))}px "Gowun Batang", serif`;
-          ctx.fillText(stage.label, stageX, stageGY + 42 * u);
-          ctx.fillStyle = `rgba(242,199,126,${0.8 * la})`;
-          ctx.font = `${Math.round(Math.max(13, 16 * u))}px "Gowun Batang", serif`;
-          ctx.fillText(stage.sub, stageX, stageGY + 70 * u);
+          ctx.fillText(stage.label, stageX, stageGY + 42 * u);   // "5월의 은방울꽃"만 보여 줌 (색 이름 줄은 뺌)
         }
       }
     }
