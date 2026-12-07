@@ -33,9 +33,9 @@ const int DIAL_PIN = A0;
 const bool IR_ACTIVE_LOW = true;      // 모래가 지나갈 때 LOW가 나오면 true
 
 // 2. 조정값 (현장 테스트 후 수정)
-const float CALIBRATION_FACTOR = -105.0;
-const float MIN_VALID_WEIGHT = 30.0;          // 이보다 적으면 color_id 0 (꽃 안 핌)
-const float COLOR_EDGES[4] = {60, 120, 200, 300};   // g 경계: 30~60 크림, 60~120 노랑, 120~200 분홍, 200~300 산호, 300 이상 보라
+const float CALIBRATION_FACTOR = -26.25;        // 200g 기준 보정값 (화경님 코드)
+const float MIN_VALID_WEIGHT = 35.0;          // 1스쿱(약 50g) 최소 기준. 이보다 적으면 color_id 0 (꽃 안 핌)
+const float COLOR_EDGES[4] = {85, 135, 185, 235};  // 1스쿱=50g 기준 경계: 1스쿱 크림, 2스쿱 노랑, 3스쿱 분홍, 4스쿱 산호, 5스쿱 이상 보라
 const unsigned long START_CONFIRM_MS = 50;    // 이만큼 이어서 감지되면 흐름 시작
 const unsigned long END_QUIET_MS = 500;       // 이만큼 감지가 없으면 흐름 멈춤
 const unsigned long SETTLE_MS = 1200;         // 멈춘 뒤 모래가 가라앉을 때까지 기다렸다가 무게를 잼
