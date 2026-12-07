@@ -495,7 +495,7 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
     if (camShot) { camShot.flower.heroT = undefined; camShot = null; }
     build = null;
     mound.h = 0; mound.grains = [];                                              // 붓기 화면은 빈 바닥에서 시작
-    Object.assign(S, { pouring: true, endedAt: null, grams: null, color: null, started: performance.now() / 1000, month, fromJSON: false, zeroSeen: false });
+    Object.assign(S, { pouring: true, endedAt: null, grams: null, color: null, started: performance.now() / 1000, month, fromJSON: false, zeroSeen: false, preSettled: false });
     lastDialChange = -99;
   }
   function pourEnd(grams) {
@@ -569,7 +569,8 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
     }
 
     // 안정화가 끝나고 색이 정해지면 꽃을 피움
-    if (S.endedAt !== null && now - S.endedAt >= SETTLE_S) {
+    // 아두이노가 이미 안정화·측정을 마치고 색을 같이 보냈으면(멈춤 신호에 1~5가 실려 옴) 웹에서 또 기다리지 않음
+    if (S.endedAt !== null && (S.preSettled || now - S.endedAt >= SETTLE_S)) {
       if (S.color === 0) { note("모래가 너무 적어서 꽃을 피우지 않았어요"); S.endedAt = null; }
       else if (S.color) { bloomNow(now); S.endedAt = null; }
       else if (S.zeroSeen) {                          // 아두이노가 아직 0을 보내는 중: 색 번호를 조금 더 기다림
@@ -831,7 +832,7 @@ body.idle #tools, body.idle #hud, body.idle #help{opacity:0}
     const m = Math.round(Number(o.birth_month));
     if (!S.pouring && S.endedAt === null && m >= 1 && m <= 12 && m !== month) setMonth(m);   // 붓는 중·안정화 중엔 다이얼 무시
     if (p === 1 && prevPouring === 0) { pourStart(); S.fromJSON = true; }
-    if (p === 0 && prevPouring === 1) pourEnd(null);
+    if (p === 0 && prevPouring === 1) { pourEnd(null); S.preSettled = c >= 1 && c <= 5; }
     // 멈춘 뒤의 색 번호: 1~5면 그 색, 0이면 '아직 재는 중'으로 보고 최대 COLOR_WAIT_S까지 기다림
     if (S.endedAt !== null && !isNaN(c)) { if (c >= 1 && c <= 5) S.color = c; else { S.color = null; S.zeroSeen = true; } }
     prevPouring = p;

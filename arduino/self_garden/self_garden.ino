@@ -1,132 +1,143 @@
 /*
-  자아의 정원 - 탄생월 다이얼 + 적외선 + 20kg 로드셀 → 웹 전시 화면
-  ------------------------------------------------------------------
-  핀 배치는 팀 코드(sketch_oct12a)와 같습니다.
-    로드셀 HX711  DT=D3, SCK=D2
-    적외선 센서   OUT=D5
-    다이얼 가변저항 가운데 핀=A0
-
-  USB 시리얼 9600으로 0.1초마다 지금 상태를 한 줄(JSON)씩 보냅니다. (Hk님 규격)
-    {"is_pouring": 0, "color_id": 3, "birth_month": 5}
-
-    birth_month  1~12  다이얼이 가리키는 탄생월
-    is_pouring   0/1   적외선 센서에 모래가 지나가는 중이면 1
-    color_id     0~5   방금 부은 모래의 색 번호 (1 크림 · 2 노랑 · 3 분홍 · 4 산호 · 5 보라)
-                       붓는 동안과 무게를 재기 전에는 0, 1.2초 안정화 뒤 잰 값으로 바뀜.
-                       너무 적게 부었으면 계속 0 → 웹은 꽃을 피우지 않음.
-                       다음 사람이 붓기 시작하면 다시 0으로 돌아감.
-
-  웹은 color_id가 0인 동안 최대 4초까지 기다렸다가 1~5가 오면 그 색으로 꽃을 피웁니다.
-  붓는 도중 신호가 2초 넘게 끊기면 웹은 그 붓기를 취소합니다.
-
-  필요한 라이브러리: "HX711 Arduino Library" (Bogdan Necula)
+  자아의 정원 - 아두이노 코드 (장화경 작성)
+  웹 전시 화면과 맞추려고 바꾼 곳은 [추가] / [수정] 표시가 있는 두 군데뿐입니다.
+  - 모래가 멈추면 0.3초 안에 is_pouring 0을 보내, 화면의 모래도 같이 멈추게 함
+  - 그 뒤 1.2초 안정화 + 무게 측정이 끝나면 color_id(1~5)를 보냄 (그 전까지는 0)
 */
 #include "HX711.h"
 
 HX711 scale;
 
-// 1. 핀
-const int DT_PIN = 3;
-const int SCK_PIN = 2;
-const int IR_PIN = 5;
-const int DIAL_PIN = A0;
-const bool IR_ACTIVE_LOW = true;      // 모래가 지나갈 때 LOW가 나오면 true
+// ==========================================
+// 1. 하드웨어 핀 번호 설정
+// ==========================================
+const int DT_PIN = 3;     // HX711 DT 핀
+const int SCK_PIN = 2;    // HX711 SCK 핀
+const int IR_PIN = 5;     // 적외선(IR) 센서 OUT 핀
+const int DIAL_PIN = A0;  // 탄생월 가변저항 다이얼 가운데 핀
 
-// 2. 조정값 (현장 테스트 후 수정)
-const float CALIBRATION_FACTOR = -26.25;        // 200g 기준 보정값 (화경님 코드)
-const float MIN_VALID_WEIGHT = 35.0;          // 1스쿱(약 50g) 최소 기준. 이보다 적으면 color_id 0 (꽃 안 핌)
-const float COLOR_EDGES[4] = {85, 135, 185, 235};  // 1스쿱=50g 기준 경계: 1스쿱 크림, 2스쿱 노랑, 3스쿱 분홍, 4스쿱 산호, 5스쿱 이상 보라
-const unsigned long START_CONFIRM_MS = 50;    // 이만큼 이어서 감지되면 흐름 시작
-const unsigned long END_QUIET_MS = 500;       // 이만큼 감지가 없으면 흐름 멈춤
-const unsigned long SETTLE_MS = 1200;         // 멈춘 뒤 모래가 가라앉을 때까지 기다렸다가 무게를 잼
-const unsigned long SEND_MS = 100;            // 상태 전송 간격
-const int DIAL_HYSTERESIS = 18;               // 경계에서 떨림 방지 (0~1023 중)
+// ==========================================
+// 2. 현장 튜닝 설정값 (보정 및 1스쿱=50g 반영)
+// ==========================================
+const bool INVERT_DIAL = false;            // 다이얼 회전 방향이 반대일 경우 true로 변경
+const float CALIBRATION_FACTOR = -26.25;   // 200g 기준 보정 완료값
+const float MIN_VALID_WEIGHT = 35.0;       // 1스쿱(50g) 최소 유효 기준값
+const unsigned long POUR_END_DELAY = 1200; // 모래 낙하 종료 후 1.2초 안정화 대기
+const unsigned long FLOW_END_MS = 300;     // [추가] 모래가 이만큼 안 보이면 웹에 '멈춤'(is_pouring 0)을 바로 알림
 
-// 3. 상태
-float baseWeight = 0.0;        // 직전 관람객까지 쌓인 기준 무게
-bool isPouring = false;
-bool waitingWeight = false;    // 멈춘 뒤 무게를 잴 차례인지
-unsigned long firstSeen = 0, lastSandTime = 0, stopTime = 0, lastSend = 0;
-int currentMonth = 1;
-int colorId = 0;
-
-bool sandDetected() {
-  int v = digitalRead(IR_PIN);
-  return IR_ACTIVE_LOW ? v == LOW : v == HIGH;
-}
-
-// 가변저항 → 1~12월 (평균 + 경계 떨림 방지)
-int readBirthMonth() {
-  long sum = 0;
-  for (int i = 0; i < 8; i++) sum += analogRead(DIAL_PIN);
-  int raw = sum / 8;
-  const float seg = 1024.0 / 12.0;
-  float center = (currentMonth - 0.5) * seg;
-  if (abs(raw - center) <= seg / 2 + DIAL_HYSTERESIS) return currentMonth;   // 아직 같은 칸
-  return constrain((int)(raw / seg) + 1, 1, 12);
-}
-
-int colorOfGrams(float g) {
-  if (g < MIN_VALID_WEIGHT) return 0;
-  int c = 1;
-  for (int i = 0; i < 4; i++) if (g >= COLOR_EDGES[i]) c++;
-  return c;
-}
-
-void sendState() {
-  Serial.print("{\"is_pouring\": ");
-  Serial.print(isPouring ? 1 : 0);
-  Serial.print(", \"color_id\": ");
-  Serial.print(colorId);
-  Serial.print(", \"birth_month\": ");
-  Serial.print(currentMonth);
-  Serial.println("}");
-}
+// ==========================================
+// 3. 상태 및 데이터 관리 변수
+// ==========================================
+float baseWeight = 0.0;          // 직전까지 쌓여 있던 기준 무게
+int lastColorId = 0;             // 방금 측정된 순수 모래 무게의 색상 등급 (0~5)
+bool isPouring = false;          // 현재 모래가 떨어지는 중인지 여부
+unsigned long lastSandTime = 0;  // 마지막으로 모래가 감지된 시각
+unsigned long lastJsonTime = 0;  // 마지막으로 웹 JSON을 전송한 시각
+int currentMonth = 1;            // 현재 선택된 탄생월 (1~12)
 
 void setup() {
   Serial.begin(9600);
-  pinMode(IR_PIN, INPUT);
   scale.begin(DT_PIN, SCK_PIN);
+  pinMode(IR_PIN, INPUT);
+
   scale.set_scale(CALIBRATION_FACTOR);
-  scale.tare();
-  baseWeight = scale.get_units(10);
-  currentMonth = readBirthMonth();
+  delay(1000); // 업로드 및 USB 연결 직후 손 떼는 시간(1초) 진동 안정화 대기
+  scale.tare(); // 빈 모래통이 올라간 상태를 영점(0g)으로 설정
+  baseWeight = 0.0;
+}
+
+// 가변저항 값을 1~12월로 안정적으로 변환 (경계선 숫자 떨림 방지)
+int readBirthMonth() {
+  long sum = 0;
+  for (int i = 0; i < 5; i++) {
+    sum += analogRead(DIAL_PIN);
+  }
+  float avgVal = sum / 5.0;
+
+  float normalizedVal = INVERT_DIAL ? (1023.0 - avgVal) : avgVal;
+  float exactMonth = (normalizedVal / 1023.0) * 11.99 + 1.0;
+
+  if (fabs(exactMonth - (currentMonth + 0.5)) > 0.65) {
+    currentMonth = (int)exactMonth;
+    if (currentMonth < 1) currentMonth = 1;
+    if (currentMonth > 12) currentMonth = 12;
+  }
+  return currentMonth;
+}
+
+// 순수 추가 무게(g)를 1~5번 색상 코드로 변환 (1스쿱 = 50g 기준)
+int calculateColorId(float weight) {
+  if (weight >= 235.0) return 5;            // 5번 색상: 보라 (5스쿱 이상 / 약 250g+)
+  if (weight >= 185.0) return 4;            // 4번 색상: 산호 (4스쿱 / 약 200g)
+  if (weight >= 135.0) return 3;            // 3번 색상: 분홍 (3스쿱 / 약 150g)
+  if (weight >= 85.0)  return 2;            // 2번 색상: 노랑 (2스쿱 / 약 100g)
+  if (weight >= MIN_VALID_WEIGHT) return 1; // 1번 색상: 크림 (1스쿱 / 약 50g)
+  return 0;                                 // 35g 미만 (대기 상태 또는 노이즈)
+}
+
+// 웹 브라우저(Web Serial API)로 순수 JSON 문자열 한 줄 송신
+void sendJsonToWeb(int pouring, int colorId, int month) {
+  Serial.print("{\"is_pouring\":");
+  Serial.print(pouring);
+  Serial.print(",\"color_id\":");
+  Serial.print(colorId);
+  Serial.print(",\"birth_month\":");
+  Serial.print(month);
+  Serial.println("}");
 }
 
 void loop() {
-  unsigned long now = millis();
-
-  // 다이얼: 붓는 중·무게 재기 전에는 읽지 않음
-  if (!isPouring && !waitingWeight) currentMonth = readBirthMonth();
-
-  // 모래 흐름
-  bool seen = sandDetected();
+  // 모래를 붓는 도중에는 실수로 다이얼을 건드려도 탄생월이 바뀌지 않도록 잠금
   if (!isPouring) {
-    if (seen) {
-      if (firstSeen == 0) firstSeen = now;
-      if (now - firstSeen >= START_CONFIRM_MS) {
-        isPouring = true; lastSandTime = now;
-        waitingWeight = false; colorId = 0;        // 새 관람객: 이전 색은 지움
-      }
-    } else firstSeen = 0;
-  } else {
-    if (seen) lastSandTime = now;
-    if (now - lastSandTime >= END_QUIET_MS) {
-      isPouring = false; firstSeen = 0;
-      waitingWeight = true; stopTime = now;        // 웹은 이때부터 1.2초 안정화
+    readBirthMonth();
+  }
+
+  // 적외선 센서 초고속 감지 (0.01초 주기)
+  bool sandDetected = (digitalRead(IR_PIN) == LOW);
+
+  if (sandDetected) {
+    lastSandTime = millis();
+    if (!isPouring) {
+      isPouring = true;
+      lastColorId = 0; // 새 측정을 위해 이전 색상 초기화
     }
   }
 
-  // 멈춘 뒤 1.2초가 지나면 무게를 재고 색을 정함 (전송은 멈추지 않음)
-  if (waitingWeight && now - stopTime >= SETTLE_MS && scale.is_ready()) {
-    float total = scale.get_units(5);
-    float added = total - baseWeight;
-    if (added < 0) added = 0;
-    colorId = colorOfGrams(added);
-    baseWeight = total;                            // 다음 사람을 위한 새 기준 영점
-    waitingWeight = false;
+  if (isPouring) {
+    // 모래가 멈춘 뒤 1.2초가 지나면 순수 추가 무게 측정 및 색상 확정
+    if (millis() - lastSandTime > POUR_END_DELAY) {
+      float currentTotal = scale.get_units(10);
+      float addedWeight = currentTotal - baseWeight;
+      lastColorId = calculateColorId(addedWeight);
+
+      baseWeight = currentTotal; // 다음 참여자를 위해 누적 총무게를 새 기준 영점으로 갱신
+      isPouring = false;
+    }
+
+    // 0.05초 간격으로 전송 (웹 모래 비 영상 트리거)
+    // [수정] 모래가 실제로 떨어지는 동안만 is_pouring 1, 멈춘 뒤 무게를 재기 전까지는 0 + 색 0
+    //        → 손을 떼면 화면의 모래도 바로 멈추고, 웹은 색 번호(1~5)가 올 때까지 기다렸다가 꽃을 피움
+    if (millis() - lastJsonTime >= 50) {
+      bool flowing = (millis() - lastSandTime) < FLOW_END_MS;
+      sendJsonToWeb(flowing ? 1 : 0, 0, currentMonth);
+      lastJsonTime = millis();
+    }
+  } 
+  else {
+    // 0.1초 간격으로 대기 상태 점검 및 JSON 전송 (get_units(1)로 IR 감지 방해 최소화)
+    if (millis() - lastJsonTime >= 100) {
+      float checkWeight = scale.get_units(1);
+
+      // 통을 비워 무게가 35g 이상 줄어들면 자동 영점 재설정
+      if (checkWeight < baseWeight - 35.0) {
+        baseWeight = checkWeight;
+        lastColorId = 0;
+      }
+
+      sendJsonToWeb(0, lastColorId, currentMonth);
+      lastJsonTime = millis();
+    }
   }
 
-  // 0.1초마다 상태 전송
-  if (now - lastSend >= SEND_MS) { lastSend = now; sendState(); }
+  delay(10); // 적외선 센서가 떨어지는 모래를 놓치지 않도록 0.01초 단위 유지
 }
